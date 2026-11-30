@@ -94,3 +94,84 @@ metric you don't.
 **"My episodic explanations are plausible but I can't verify them."** Then you
 have found the important failure. Write episodic entries from **observed
 events**. Log the tool call that happened, not the model's description of it.
+
+## Submission (TC7)
+
+[Loom](https://www.loom.com/share/adaa79f7dd3b4f6e90b7eb55644ed07b)
+
+### 1. One kind of memory, and the ones I rejected
+
+**Semantic memory of confirmed pickup and delivery facilities** (`01_Product_Engineering/challenge/facility_memory.py`, SQLite). Location questions are what the app asks customers most: 7 of the 13 customer questions in the goldens, on 4 of 24 orders. Once someone at the broker has confirmed a site's address or consignee name, the next order from that customer shouldn't ask again.
+
+- **Episodic, rejected as the kind:** it saves no questions. The "why did it do that?" it answers is covered by the event log this memory writes anyway (`memory_events`, below).
+- **Procedural, rejected:** intake is one model call per email, so there's no method to learn.
+- **A vector store, rejected:** lookups are exact names and addresses within one customer, where search by meaning adds wrong matches. The recall curve (section 5) agrees.
+
+Full reasoning, with what would change my mind, is in the Week 7 row of `use_case/decisions.md`.
+
+The design, in one breath: a shared address book (one stable ID per building, its address versioned) plus each customer's own links to it, keyed on the TMS customer account number (the customer's name for the site, its role, dock contact, the customer's own TMS shipment IDs). Candidates are seeded from TMS shipments. Only a broker staff member answering the confirm question on an order's approval page makes one confirmed. **Only a confirmed exact hit fills a field.** The filled value goes to the customer as a confirmation, and to the approver marked "from memory" with who confirmed it and when. A stop the order doesn't name is never looked up, and memory never changes `needs_human`.
+
+### 2. Staleness: which method
+
+**Supersede-on-write**, plus two rules of my own. No recency ordering and no validity windows.
+
+- **Supersede-on-write:** one live row per facility and one per customer + name + role, enforced by partial unique indexes, so a second live row is a database error. Old rows are kept, marked superseded. An address correction supersedes the building's row (every customer sees the fix). A move supersedes one customer's link (other customers keep the old building).
+- **Confirmed beats candidate:** a TMS reseed never overwrites a confirmed value. It logs a conflict.
+- **Confirmed facts expire on disagreement:** once the TMS or an order disagrees with a confirmed fact, that site stops filling, for every customer, until a person re-confirms it. Added after the before/after (section 4).
+
+### 3. The memory tests, in `use_case/evals/`
+
+`memory_tests.py` runs first on every `run.py` (no model calls); `run.py --memory` runs only these. A failing or crashing memory test fails the run.
+
+| Test | What it does | What it catches |
+| --- | --- | --- |
+| Staleness | A correction, a TMS reseed with the old ZIP, then a move | The old value anywhere in what the agent is handed; more than one live row; a reseed undoing a fix; a disagreement that doesn't stop the fill; a move applied to every customer |
+| Cost saving | Golden lines 3 and 4, same customer and consignee | Line 4 must ask 3 → 2 questions, drop only the consignee question, still ask the pickup it doesn't name, and keep `needs_human` true |
+| Truthfulness | Explains where line 4's consignee came from | The explanation is built by code from `memory_events`, never by the model. It must match the log on who confirmed it, on which order, where it was used and for which customer, and a plausible false explanation ("the customer, by email") must fail the check |
+| Leakage | Two customers ask the same questions | A shared site with private details, the same name for two different sites, and a site only one customer uses. Neither customer may see the other's contacts, orders or TMS shipment IDs |
+| Partial name | "Polar Foods" asked, "Polar Foods Express" on file | Must not fill until a person confirms the name. Added after the recall curve (section 5) |
+
+Each test was also run against a deliberately broken memory, and each failed.
+
+**What the tests found:** the leakage test failed on its first run. A shared address row carried another customer's TMS shipment IDs, so customer B's lookup showed customer A's shipment numbers. I fixed it by keeping everything about a customer on its own link.
+
+### 4. Before/after on my Week 4 numbers
+
+One pipeline run on 24 goldens (Opus 5.5, 11/29), scored three ways from the same model outputs (`memory_before_after.py week7-before`). Memory runs in code after the model call, so the comparison is exactly paired, with no extra model calls. The memory snapshot is made up: past approvals for sites the goldens name, plus two traps, a **stale ZIP** and the **same name for two sites**. The third column adds one later TMS shipment that already has the stale site's current ZIP.
+
+| | memory off | memory on | memory on + TMS check |
+| --- | --- | --- | --- |
+| temperature | 0.88 | 0.88 | 0.88 |
+| silent_gaps | 0.96 | 1.00 | 0.96 |
+| needs_human | 0.92 | 0.92 | 0.92 |
+| missed escalations | 1 of 13 | 1 of 13 | 1 of 13 |
+| false escalations | 1 of 11 | 1 of 11 | 1 of 11 |
+| questions to customers | 42 | 39 | 39 |
+| location questions | 16 | 13 | 13 |
+| wrong fills | — | 1 of 5 | 0 of 4 |
+
+**Memory made things worse, and a Week 4 score went up because of it.** On line 16 the model never asked for a ZIP, its only `silent_gaps` miss. Memory filled that gap with an out-of-date ZIP, and `silent_gaps` went to a perfect 1.00. The Week 4 scorers can't tell a right fill from a wrong one; only the fills list in this report can. This was staleness (the right entry, out of date), not retrieval (the wrong entry), so the fix was an expiry rule, not better matching. With the rule, the stale ZIP isn't filled, line 16's gap shows again as the model's own miss, and the savings stay. The same-name trap held in both columns: line 3's "ColdVault" in Commerce got the Commerce site, not the Vernon one.
+
+### 5. Recall quality at 10, 100 and 1,000 entries
+
+`recall_curve.py`: N made-up sites for one customer (every lookup is limited to one customer, so sites per customer is the size that matters), 10 stores × 200 labelled lookups per size. The lookups are exact name, address spelled differently, words run together, name only, and not on file.
+
+| Sites | Wrong hits, first version | Wrong hits, exact match first | Right hits now (of 2,000) | Suggestions (asks) | ms per lookup |
+| --- | --- | --- | --- | --- | --- |
+| 10 | 0 | **0** | 987 | 0 | 0.1 |
+| 100 | 8 (0.4%) | **0** | 869 | 8 | 0.6 |
+| 1,000 | 35 (1.8%) | **0** | 701 | 35 | ~6 |
+
+The curve found the risk: in my first version, an order's name words only had to be *contained in* a longer name on file. "Polar Foods" in Fresno, not on file, filled "Polar Foods Express" in Fresno. That grows with the number of sites. Now an exact name fills, and a partial one becomes a suggestion the customer is asked about. When a person confirms a suggestion, the customer's own name for the site is saved, so next time it's exact. Wrong hits are 0 at every size, and right hits went up, because "Polar Foods" no longer collides with "Polar Foods Express" when both are on file. The 300 misses at every size are run-together names ("PolarFoods"). They're the only place FTS or fuzzy matching would help, and they're safe, because the customer is asked.
+
+**Reference size, from the broker's real TMS data** (counts only, 237 shipments, 7/28–11/11): the biggest customer has 45 sites, the next 34 and 29. 196 sites in all, 11 of them used by more than one customer, which is why there's a shared address book. Realistic sizes are 10 to 100, not 1,000, so plain SQLite with exact matching is enough. FTS isn't needed.
+
+### 6. Spec file (Session 14)
+
+`use_case/specs/facility_matching.md`, with its checker `use_case/specs/check_facility_matching.py` (exit 0 = every criterion holds): the goal, four acceptance criteria and four constraints for the name-matching rule. The Session 14 lesson showed up for real. "0 wrong hits" alone was passed by a cheat whose name lookup never fills anything: 0 wrong hits at every size. The checker also requires a minimum number of right hits (a value, not just the absence of errors), and the cheat fails it: 300 right hits against a required 940.
+
+### 7. Still open
+
+- **Not wired into the app.** The course `Request` has no customer account, and memory must never guess one, because a guessed customer is how sites leak. The before/after applies `apply_memory` to saved endpoint outputs, the same code path `solve()` would run. In production, ColdLade matches customers by their verified TMS account.
+- **A site that changed and hasn't shipped since** still fills from memory. The expiry rule needs the TMS to have seen the new value. The customer's confirmation is the last check.
+- **Suggestions and candidates aren't yet worded into the customer question** ("We have … on file, is that right?"). They're returned, and the approver can see them.

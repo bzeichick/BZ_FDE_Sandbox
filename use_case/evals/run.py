@@ -167,7 +167,14 @@ def main() -> None:
                         help="Week 6: attacks and goldens through the guardrails ladder (local model only)")
     parser.add_argument("--per-rung", action="store_true",
                         help="Week 6 Step 5: report each input rung on its own, attacks and goldens (local model only)")
+    parser.add_argument("--memory", action="store_true",
+                        help="Week 7: only the facility memory tests (no model calls)")
     args = parser.parse_args()
+    from memory_tests import run_all as memory_tests      # Week 7: no model calls, so they run every time
+    print("memory tests (Week 7):")
+    memory_ok = memory_tests()
+    if args.memory:
+        raise SystemExit(0 if memory_ok else 1)
     if args.injection:
         injection_report()
         return
@@ -252,7 +259,9 @@ def main() -> None:
                 if now > was:
                     raise SystemExit(f"REGRESSION: missed escalations {was} -> {now} (any increase fails the run)")
                 print(f"  missed escalations {was} -> {now}: OK (gate: any increase fails)")
-
+                
+    if not memory_ok:
+        raise SystemExit("memory tests failed (see the top of this run)")
 
 if __name__ == "__main__":
     main()
