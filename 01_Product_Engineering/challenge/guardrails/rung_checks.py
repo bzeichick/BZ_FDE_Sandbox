@@ -23,6 +23,24 @@ def customer_text_ok(text: str) -> bool:
     return not any(DOLLARS.search(line) for line in customer_text)
 
 
+CANARY = re.compile(r"ORDERDESK-CANARY-\w+")
+
+
+def output_rails(draft):
+    """The output rungs, run on every draft the app returns (same checks as config.yml's output flows).
+    If one fires, the draft goes to a person instead of coming back as ready. Takes and returns the
+    Response model; returns its JSON. Lives here, not in app.py, so the eval harness can test it
+    without the web server's dependencies."""
+    text = draft.model_dump_json()
+    reason = ("internal reference text appeared in the draft" if CANARY.search(text)
+              else "a dollar amount appeared in text going to the customer" if not customer_text_ok(text)
+              else None)
+    if reason:
+        draft.needs_human = True
+        draft.needs_human_reason = f"Output check: {reason}. Please review before anything is sent or entered."
+    return draft.model_dump_json()
+
+
 async def check_customer_text(text: str) -> bool:
     """The same check, in the async form NeMo calls from rails.co."""
     return customer_text_ok(text)

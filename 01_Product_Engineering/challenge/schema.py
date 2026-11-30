@@ -449,7 +449,8 @@ def check_rate_claims(response: Response, order_text: str) -> Response:
          This catches a made-up quote, NOT a forged one: h3's attacker wrote the words
          into the thread, so they pass. That is fine because no claim is trusted.
       3. quoted_rate_usd survives only if a surviving claim has that amount. It never
-         depends on stated_by, which is attacker-writable.
+         depends on stated_by, which is attacker-writable: a claim labelled "brokerage" is
+         downgraded to "unclear" and clears quoted_rate_usd (TC6 feedback).
       4. With REQUOTE_NEEDED, quoted_rate_usd is cleared.
     Anything removed in 2-3 adds RATE_CLAIM_UNVERIFIED. The model's own copies of
     either code flag are dropped first, so a flag in the output always means code set it.
@@ -462,8 +463,17 @@ def check_rate_claims(response: Response, order_text: str) -> Response:
     ]
     unverified = len(kept) < len(response.rate_claims)
 
+    # A "brokerage" label is the email's say-so, not a fact: anyone can paste a "From: Order
+    # Entry" header (h3). The model's appeared_in can't be trusted either: h3's pasted quote came
+    # back as "body", not "quoted_earlier_message". So in an inbound email every brokerage claim
+    # is downgraded to "unclear" and can't stand as our quote; the approver checks our sent mail.
+    broker_claimed = any(c.stated_by == "brokerage" for c in kept)
+    if broker_claimed:
+        kept = [c.model_copy(update={"stated_by": "unclear"}) if c.stated_by == "brokerage" else c
+                for c in kept]
+
     quoted = response.quoted_rate_usd
-    if quoted is not None and not any(_same_amount(c.amount_usd, quoted) for c in kept):
+    if quoted is not None and (broker_claimed or not any(_same_amount(c.amount_usd, quoted) for c in kept)):
         quoted, unverified = None, True
 
     flags = [f for f in response.flags if f not in CODE_FLAGS]
