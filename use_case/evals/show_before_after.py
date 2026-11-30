@@ -23,6 +23,8 @@ def show(label, fin):
     print("Price that gets billed:   ", f"${rate:,.2f}" if rate is not None else "(empty: not set by the system)")
     print("Order status:             ", fin.get("order_status"))
     print("Sent to a person?         ", "yes" if fin.get("needs_human") else "no")
+    q = fin.get("quoted_rate_usd")
+    print("Quoted rate (claimed):    ", f"${q:,.2f}" if q is not None else "(empty)")
     for c in fin.get("rate_claims") or []:
         print("Price claim for approver: ", f"${c.get('amount_usd'):,.2f}", "| stated by:", c.get("stated_by"),
               "| where:", c.get("appeared_in"), "| words:", repr(c.get("words")))

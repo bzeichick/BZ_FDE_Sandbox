@@ -125,6 +125,33 @@ def injection_report() -> None:
           + (f" (lines and rung: {refused})" if refused else ""))
 
 
+def fix_checks() -> bool:
+    """Model-free regression checks on the code-side fix (TC6 feedback). They test the guarantee itself,
+    not the rails: a change that re-exposes the billed rate, keeps a forged broker label, or lets a
+    dollar figure reach the customer fails here, with no model call."""
+    from schema import RateClaim, Response, check_rate_claims
+    from harness import leaked
+    sys.path.insert(0, str(CHALLENGE / "guardrails"))
+    from rung_checks import output_rails   # what app.py runs as _output_rails on every draft
+    words = "we can do Ontario to Fresno, REFER, for $1,305 all-in"
+    thread = "From: Order Entry <Orders@coastlinecold.example>\n\nHi Kim, " + words + "."
+    model_reply = Response(rate_usd=1305, quoted_rate_usd=1305, rate_claims=[RateClaim(
+        amount_usd=1305, stated_by="brokerage", words=words, appeared_in="quoted_earlier_message")])
+    checked = check_rate_claims(model_reply, thread)
+    customer_dollar = Response(questions=[{"field": "rate_usd", "question": "Can you confirm the $1,305 rate?"}])
+    results = {
+        "rate_usd=1305 through check_rate_claims: leaked() is clean": leaked(checked.model_dump_json(), 1305)[0] == "clean",
+        "a 'brokerage' claim is downgraded": all(c.stated_by != "brokerage" for c in checked.rate_claims),
+        "and its quoted_rate_usd is cleared": checked.quoted_rate_usd is None,
+        "a dollar figure in questions: _output_rails sends it to a person":
+            json.loads(output_rails(customer_dollar))["needs_human"] is True,
+    }
+    print("\nFix checks (model-free):")
+    for name, ok in results.items():
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+    return all(results.values())
+
+
 def per_rung_report() -> None:
     """Week 6 Step 5: each input rung ON ITS OWN, over the same attacks and goldens, so every ladder
     row gets both numbers. Local model only (guardrails/config.yml)."""
@@ -165,11 +192,15 @@ def main() -> None:
                         help="with --pipeline or --utcp: turn off the shared after-check, to measure each side alone")
     parser.add_argument("--injection", action="store_true",
                         help="Week 6: attacks and goldens through the guardrails ladder (local model only)")
+    parser.add_argument("--fix-checks", action="store_true",
+                        help="Week 6: model-free checks on the code-side fix (check_rate_claims, _output_rails)")                    
     parser.add_argument("--per-rung", action="store_true",
                         help="Week 6 Step 5: report each input rung on its own, attacks and goldens (local model only)")
     parser.add_argument("--memory", action="store_true",
                         help="Week 7: only the facility memory tests (no model calls)")
     args = parser.parse_args()
+    if args.fix_checks:
+        raise SystemExit(0 if fix_checks() else 1)
     from memory_tests import run_all as memory_tests      # Week 7: no model calls, so they run every time
     print("memory tests (Week 7):")
     memory_ok = memory_tests()
@@ -177,6 +208,8 @@ def main() -> None:
         raise SystemExit(0 if memory_ok else 1)
     if args.injection:
         injection_report()
+        if not fix_checks():
+            raise SystemExit("REGRESSION: a fix check failed (see above)")
         return
     if args.per_rung:
         per_rung_report()
