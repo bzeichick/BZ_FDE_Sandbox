@@ -606,6 +606,13 @@ def _(mo):
     value check be?
 
     **Answer:**
+    My `no_silent_gaps` scorer passes a field if it's either filled or asked about. The laziest implementation leaves every field empty and asks one question each about refs, temp_mode, pallets, pieces, weight_lb, ready_date, origin and destination. It scores 24 of 24, better than my real endpoint's 0.96. The scorer checks whether a field is in the set of asked fields (membership), not whether asking was right.
+
+    The value check would be: every filled field equals the golden's value, and a question is allowed only for a field the golden leaves blank. An agent that asks about something the email already says would then fail.
+
+    `needs_human` does check the value, but a constant still scores something: always true gets 13 of 24.
+
+    I hit the same hole in my TC7 spec. "0 wrong hits" was passed by a lookup that never fills anything, so the checker also requires a minimum number of right hits: 940, 830 and 670 at 10, 100 and 1,000 sites.
     """)
     return
 
@@ -947,6 +954,19 @@ def _(mo):
     criterion it would be the right call.
 
     **Answer:**
+    **The piece of work:** my facility-matching spec.
+
+    **Checker:** `use_case/specs/check_facility_matching.py`. It exits 0 only when:
+
+    - every memory test passes,
+    - there are 0 wrong hits and at least the minimum right hits at 10, 100 and 1,000 sites,
+    - a lookup takes under 10 ms at 1,000 sites.
+
+    **Budget:** 5 iterations, stopping early if there's no progress (the same failure twice in a row).
+
+    **Cost per iteration:** the check takes 13 seconds and no tokens, since it makes no model calls. I haven't measured the agent's side yet. S14 measured about 3,700 prompt tokens of deep-agent framework on every model call, before the file is even read. A loop on my intake prompt would cost far more per iteration: a full `run.py` is 254 seconds and about 190K tokens on 24 goldens.
+
+    **Grader model:** I wouldn't use one as the stop condition here. Every criterion is a value code can compare, and in TC4 my broad approve judge failed separation (0.37 on the oracle). A grader is the right call for the one thing code can't judge: whether the question to the customer reads naturally ("We have … on file, is that right?"). Even then, only after it passes separation and agreement against my own labels.
     """)
     return
 
@@ -1114,6 +1134,22 @@ def _(mo):
     should the drawer be keyed by, and what change should expire them?
 
     **Answer:**
+    **The task:** widening the reference-number patterns (`REF_RULES` in `existing_loads.py`), the next step TC5 left open. 24% of the emails the model called updates still had no matching ref, against my 15% trigger. It's loop-shaped because every new label format seen in an email is one more pattern.
+
+    **Acceptance criteria:**
+
+    1. Every labelled ref in a test file of real (redacted) ref spellings is extracted exactly, with its type.
+    2. No number from a list of non-refs (ZIPs, weights, phone numbers, appointment times, dates) is extracted.
+    3. `run.py --memory` and `--fix-checks` still pass (no model calls).
+    4. `REF_RULES` stays data, with no change to the lookup code.
+
+    One real endpoint run happens after the loop passes, not inside it.
+
+    **Notes to keep:** patterns that over-matched and why (for example, "a 5-digit SO pattern also matches ZIPs"), and label formats that need a rule of their own.
+
+    **Drawer key:** a hash of the spec plus the labelled test file, so new labels start a fresh drawer.
+
+    **When notes expire:** when the test file or the TMS's ref format changes. An old note can steer the agent away from a pattern that has since become right.
     """)
     return
 

@@ -557,6 +557,16 @@ def _(mo):
     and what is the subject key?
 
     **Answer:**
+    My app needs one kind of memory: semantic facts about pickup and delivery facilities. Location questions are the ones it asks customers most (7 of the 13 customer questions in my goldens). The facts are a building's address and consignee name, plus each customer's own name for the site, its role (pickup or delivery) and the dock contact. All of these can change: an address gets corrected, a customer moves to another warehouse, a dock contact leaves.
+
+    I supersede on write, with two subject keys:
+
+    - **Facility ID** for the building's address, so a correction reaches every customer who uses that building.
+    - **Customer account + the customer's name for the site + role** for the customer's link, so a move changes only that customer.
+
+    I rejected recency ordering, because two live rows, old and new, are the bug itself. I rejected validity windows, because warehouses don't change on a schedule: a window would expire good facts and keep a bad one until it ran out. Instead, a confirmed fact expires when the TMS or an order shows a different value, and that site stops filling until a person confirms it again.
+
+    Some facts aren't mine to remember. ZIPs belong to USPS (production uses its API), shipments belong to the TMS, and rates stay out of memory entirely, because a remembered rate would look agreed.
     """)
     return
 
@@ -907,6 +917,11 @@ def _(mo):
     model's account of itself?
 
     **Answer:**
+    My memory is semantic, so the test that catches it failing is staleness. It runs a correction, a TMS reseed with the old ZIP, then a move. The old value must not appear anywhere in what the agent is handed, and there must never be more than one live row.
+
+    For cost I count questions to the customer, not tokens, because memory runs in code after the model call. On two orders from the same customer to the same consignee, the second order asks 2 questions instead of 3. Across the 24 goldens, location questions drop from 16 to 13. There are few wrong turns to skip: one question per confirmed site.
+
+    The log of observed events already exists: `memory_events`, written by code whenever a candidate is seeded, a person confirms a site on the approval page, a fill is used, or the TMS disagrees. The explanation of a fill is built from that table, never by the model. My truthfulness test fails a plausible false account ("the customer said so by email").
     """)
     return
 
@@ -1010,6 +1025,13 @@ def _(mo):
     direction?
 
     **Answer:**
+    Yes, the app has many users: many customers write to intake, and several broker staff approve orders. Memory is keyed by customer, not by staff member. Staff are recorded in the event log as the person who confirmed a fact, but they aren't part of the key.
+
+    The key is the TMS customer account number, taken from the customer's verified TMS account and never guessed from the email. If no customer can be identified, there's no lookup.
+
+    The building itself is shared: one address row, since 11 of 196 real sites serve more than one customer. Everything private sits on that customer's own link: their name for the site, the dock contact, their TMS shipment IDs. My leakage test found exactly this leak on its first run, when the shared row carried another customer's shipment IDs. If I sell this to other brokers, the broker becomes a tenant at the front of the key.
+
+    For the before/after, I expected memory to move `silent_gaps` and the number of questions, and not to touch `temperature` or `needs_human`, since memory never changes escalation. That's what happened, but once in the wrong direction: a stale ZIP filled the one gap the model had left silent, so `silent_gaps` rose to a perfect 1.00 because of a wrong fill. With the expiry rule it's back to 0.96, and questions to customers still drop from 42 to 39.
     """)
     return
 
