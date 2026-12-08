@@ -161,6 +161,20 @@ Not wired into the app: the course `Request` carries no customer account, and me
 
 Harness: the Week 4 harness, unchanged: 24 goldens, the same three scorers. Every candidate ran through `run.py --compare` against `baseline.json` (all COMPARABLE). A fresh Opus re-run (`runs/week8-opus-rerun.json`) matched Week 4 except one `silent_gaps` case, which `compare()` already labels a regression: that is the run-to-run noise floor.
 
+`compare()` against `baseline.json` (same cases and scorers, so comparable; a mismatch would print NOT COMPARABLE):
+
+```
+Qwen2.5-7B, prompted (week8-constrained-qwen25-7b-v3):
+  REGRESSION  week4-baseline → week4-baseline  [needs_human -0.083  silent_gaps -0.167  temperature -0.250]
+  REGRESSION: missed escalations 5 -> 6 (any increase fails the run)
+LFM2.5-350M + LoRA r = 8 (week8-ft-weighted-r8):
+  REGRESSION  week4-baseline → week4-baseline  [needs_human -0.292  silent_gaps -0.542  temperature -0.875]
+  REGRESSION: missed escalations 5 -> 13 (any increase fails the run)
+Opus re-run (week8-opus-rerun):
+  REGRESSION  week4-baseline → week4-baseline  [needs_human +0.000  silent_gaps -0.042  temperature +0.000]
+  missed escalations 5 -> 5: OK (gate: any increase fails)
+```
+
 ### Prompted open models (no training)
 
 Size ladder, all on my MacBook Pro through Ollama with a 16k context, constrained JSON (Ollama's JSON-schema grammar, local models only) and a 2,048-token output cap. The Opus calls are unchanged.
