@@ -520,7 +520,7 @@ def solve(request: Request, context: str = "") -> Response:
     for attempt in range(2):
         if last_error:
             message += f"\n\nYour previous answer did not match the schema: {last_error}\nReturn corrected JSON only."
-        reply = complete(message, system=system)
+        reply = complete(message, system=system, schema=model_schema())
         # Models sometimes wrap JSON in ``` fences or add a sentence; keep only the {...} part.
         text = reply[reply.find("{"): reply.rfind("}") + 1]
         try:

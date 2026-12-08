@@ -453,6 +453,7 @@ def _(mo):
     One to three sentences.
 
     **Answer:**
+    In ColdLade's order intake, what we know about each customer (their pickup and delivery facilities, their usual temperature, whether that default has ever been confirmed) is a RAG problem: these are facts that differ by customer and change as new orders arrive, so the agent looks them up when it reads the email (the per-customer profile, now facility memory), and only confirmed facts can fill a field. It would become a fine-tuning problem if the failures moved from what the model knows to how it writes, and we already have a candidate. Across three runs and two schema redesigns, the model kept returning a field as an escaped JSON string instead of real structure. Recovery code catches this today, but if prompt and schema fixes keep failing and the code starts missing cases (it missed one on 11/20), then teaching the output format through fine-tuning is the better fix.
     """)
     return
 
@@ -1005,6 +1006,7 @@ def _(mo):
     to three sentences, naming the column you would read.
 
     **Answer:**
+    Start at rank 8 and sweep upward, because the smallest rank that passes the held-out eval wins: anything above that is capacity you pay for and don't use, and with a small set of examples, extra capacity gets spent memorising the training set instead of learning the rule. The sign that a rank is too high is the id right column: if a held-out ticket with an unseen id (TKT-9000) comes back with an id from the training set (TKT-10xx), the adapter copied from memory instead of from the prompt, and the fix is a lower rank or more data, not more steps. For order intake, that's the same failure as an extracted PO or SO number that matches a past order instead of the email in front of it.
     """)
     return
 
@@ -1250,6 +1252,7 @@ def _(mo):
     three sentences.
 
     **Answer:**
+    base_model (with base_revision, and the architecture, layer count and hidden size that verify_base() checks) says which exact base the adapter was trained against, so it can't be quietly loaded onto a different model or a newer revision of the same name. data_sha256 (with data_path and data_rows) says exactly which training file it learned from, as a hash anyone can check rather than a claim. base_licence decides whether the firm may use it at all, because an adapter inherits its base model's terms, and this base ships under Liquid AI's own lfm1.0 licence, not Apache or MIT.
     """)
     return
 

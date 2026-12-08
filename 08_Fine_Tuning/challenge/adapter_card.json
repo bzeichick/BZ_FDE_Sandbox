@@ -1,0 +1,24 @@
+{
+  "name": "lfm25-350m-intake-weighted-r8",
+  "base_model": "LiquidAI/LFM2.5-350M",
+  "base_licence": "lfm1.0",
+  "base_revision": "9921cd4d82c0e3986887aa4b376f9446729ef8a3",
+  "rank": 8,
+  "alpha": 16,
+  "target_modules": [
+    "q_proj",
+    "v_proj"
+  ],
+  "base_layers": 16,
+  "base_hidden": 1024,
+  "base_architecture": "Lfm2ForCausalLM",
+  "data_path": "use_case/data/tc8_train/weighted.jsonl",
+  "data_rows": 50,
+  "data_sha256": "88fd92478ca38113abd4d801e4201083",
+  "data_notes": "Distilled: real shipment-thread emails from the broker's mailbox (golden threads excluded), redacted with the goldens' map (partial for other customers), answered by Claude Opus 5.5 through the app's solve(). Trained on completions only, 40 steps, lr 0.0002, batch 1 x 4 accumulation; loss 1.2637 -> 0.4917; 36 min on CPU (M1 Pro). Data and weights stay local; only this card is committed.",
+  "eval_harness": "use_case/evals (24 goldens, headline needs_human); baseline run week8-prompted-lfm25-350m-q8, candidate run week8-ft-weighted-r8",
+  "eval_baseline": 0.5416666666666666,
+  "eval_candidate": 0.4583333333333333,
+  "trained_at": "2026-12-08",
+  "notes": "Does not pass; do not deploy. Under constrained decoding (Ollama JSON-schema grammar) every rank stops after a few fields and never escalates (13/13 missed vs 6/13 for the base); unconstrained, 14/24 replies are invalid JSON. Ranks 4/8/16 scored the same; training loss fell with rank (memorisation, not learning). Compact-JSON retrain ruled out a whitespace mismatch. Served merged into q8_0 GGUF (Ollama no longer loads LoRA adapters). Only 6 attention layers are adapted (LFM2 is hybrid)."
+}

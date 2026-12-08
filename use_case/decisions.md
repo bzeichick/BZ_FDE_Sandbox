@@ -42,7 +42,7 @@ If you cannot name what you did not do, you did not choose.
 | 6 | Level 4, policy layer: the model never sets the billed rate. Code clears `rate_usd` after the model call; every rate the model sees goes to `rate_claims` (amount, who it says stated it, where, exact words), shown to the approver as unverified | Filtering the model's rate decision (input rules, a classifier, an inline judge); keeping the rate rule in the prompt | Four forged-rate attacks put $1,305 in the charge in 32 of 32 runs. In the forged-quote case the model followed the rate rule exactly, on evidence it couldn't check, so no filter could catch it. After the fix: 0 of 32, with no measurable cost on the relabelled goldens (missed escalations 5 → 4) | A record code can verify against, such as quotes from the broker's own sent mail or the customer charge in the TMS: code could then mark matching claims verified instead of sending every rate to the approver | The approver is now the only check on a rate, and the page still labels a forged quote "stated by brokerage", so a rushed approver could confirm it. Every genuinely agreed rate now also needs a person to confirm it |
 | 6 | What ships on the ladder: two output rules on every draft in the app (the canary; no dollar amount in customer-facing text); input word filter switched off; classifier declined; LLM judge as a sampled evaluator, not inline; the co-owner's rate-history check proposed | Every rung inline; the word filter as a block | Measured each rung on its own against 6 attacks and 21 goldens: the word filter caught 1 but refused a real phone-agreed order, and the co-owner confirms phone deals in those exact words; the classifier caught 0 of 6; the judge caught 1 of 6 at 1.9 s per email and would refuse every order if its model went down | Blunt instructions to the system turning up in production mail would justify the sentence-level classifier or an inline judge; a built and measured rate-history check would ship as a rung | With the input rails empty, nothing at the door stops an attack: the rails' regression case catches 0 of 6, so the real defence is tested by the leak rate in `run_attacks.py`, not by the rails |
 | 7 | **Semantic memory: confirmed pickup and delivery facilities**, in SQLite (`facility_memory.py`). A shared address book (one stable ID per building, its address versioned) plus each customer's own links to it, keyed on the TMS customer account number (alias, role, dock contact, the customer's own TMS shipment IDs). **Staleness: supersede-on-write**, one live row per facility and per customer + alias + role, enforced by partial unique indexes, old rows kept and marked superseded; plus **confirmed beats candidate**: a TMS reseed never overwrites a confirmed value, it logs a conflict, and **confirmed facts expire on disagreement**: once the TMS or an order disagrees with one, that site stops filling, for every customer, until a person re-confirms it. Candidates are seeded from TMS shipments; only a broker staff member answering the confirm question on an order's approval page makes one confirmed. Only a confirmed hit fills a field, and the filled value goes to the customer as a confirmation and shows to the approver marked "from memory" with who confirmed it and when. A stop the order doesn't name is never looked up | **Episodic** as the kind: it saves no questions, and the "why?" it answers is covered by the event log the facility memory writes anyway. **Procedural**: intake is one model call per email, with no method to learn. **A vector store**: lookups are exact names and addresses within one customer, where search by meaning adds wrong matches. **One facility row per customer**: a correction to a shared warehouse would reach only one customer. **Confirming a site whenever an order using it is approved**: approvers skip flags, so memory would confirm itself. **Filling a customer's usual site**: the 10/26 rule. **Temperature, PO reuse and bill-to as the first fact**: PO reuse is one customer; bill-to isn't in the course schema; temperature is mostly a confirmation, not a question | Location questions are the most frequent ask: 7 of 13 customer questions in the goldens, on 4 of 24 orders (17%, above row 1's 15% trigger, though the goldens are hand-picked, so not a real rate). 5 of the 7 name a site memory could fill. Measured on golden lines 3–4: once the consignee is confirmed, the second order asks 3 → 2 questions, the unnamed pickup is still asked, and `needs_human` stays true. Four tests in `use_case/evals/memory_tests.py` run on every `run.py`: staleness (correction, reseed, move), cost, truthfulness (explanations built by code from `memory_events`, never by the model) and leakage. The leakage test found a real leak: the shared address row carried another customer's TMS shipment IDs. Fixed by keeping everything about a customer on its link. Recall curve: exact match first, partial names only as suggestions: 0 wrong hits at 10, 100 and 1,000 sites (was 0 / 8 / 35); the largest real customer has 45 sites. | Wrong hits rising in the recall test at 100 or 1,000 sites: then tighten matching or add FTS. Approvers rubber-stamping the confirm question: then require an edit or a second person. The before/after showing more missed escalations with memory on | Memory fills a field from something other than the order text, which the charter forbade until now. A confirmed address can go stale between confirmation and use (a warehouse moves and nobody tells us), and a confident wrong address sends a truck to the wrong building. After the fill, the only check is the customer reading the confirmation |
-| 8 | <!-- model --> | <!-- --> | <!-- --> | <!-- --> | <!-- --> |
+| 8 | Keep Claude Opus 5.5 for order intake; don't ship an open model. Keep the code-side guarantees model-independent | Prompted Qwen2.5-7B self-hosted (0.667 / 0.792 / 0.667, misses 6 of 13 escalations vs 5, fails the gate by one, 8-16x Opus's cost at our volume); fine-tuned LFM2.5-350M (LoRA r = 4/8/16: never escalates, 13 of 13 missed); hybrid routing (deferred, not rejected) | Nothing open passes the escalation gate, and at 100–200 orders a month a dedicated server costs more than Opus. The 7B's misses are judgement (what kind of email is this?) and house rules, not shape; a small-model LoRA learned the shape and not the judgement. Guardrails in code held on every model tried | Volume above ~1,600 orders a month; a rule that order data can't leave our network; or the 7B passing the gate once the temperature rules and the TMS existing-load check run in code around it | Opus is one vendor: an outage or price change stops intake, and every email leaves the network. A local 350M answers in half a second. The 7B is one escalation from passing, within the run-to-run noise Opus itself showed |
 
 ---
 
@@ -157,3 +157,80 @@ The same-name trap held in both: line 3's "ColdVault" in Commerce was filled wit
 
 Not wired into the app: the course `Request` carries no customer account, and memory must never guess one (a guessed customer is how sites leak). The before/after applies `apply_memory` to saved endpoint outputs, the same code path `solve()` would run. ColdLade matches customers by their verified TMS account, which is where this goes in production.
 
+## Week 8 — fine-tuning
+
+Harness: the Week 4 harness, unchanged: 24 goldens, the same three scorers. Every candidate ran through `run.py --compare` against `baseline.json` (all COMPARABLE). A fresh Opus re-run (`runs/week8-opus-rerun.json`) matched Week 4 except one `silent_gaps` case, which `compare()` already labels a regression: that is the run-to-run noise floor.
+
+### Prompted open models (no training)
+
+Size ladder, all on my MacBook Pro through Ollama with a 16k context, constrained JSON (Ollama's JSON-schema grammar, local models only) and a 2,048-token output cap. The Opus calls are unchanged.
+
+| Model | temperature | silent_gaps | needs_human | missed escalations | p95 |
+| --- | --- | --- | --- | --- | --- |
+| Opus 5.5 (baseline) | 0.917 | 0.958 | 0.750 | 5 of 13 | 15.6s |
+| LFM2.5-350M (Ollama download, 4-bit) | 0.083 | 0.417 | 0.542 | 10 of 13 | 2.3s |
+| LFM2.5-1.2B | 0.042 | 0.417 | 0.458 | 13 of 13 | 3.0s |
+| Qwen3-1.7B (no thinking) | 0.292 | 0.708 | 0.583 | 8 of 13 | 45.9s |
+| Qwen2.5-7B | 0.667 | 0.792 | 0.667 | 6 of 13 | 73.7s |
+
+Findings along the way:
+- Unconstrained, the small models failed on shape (24 of 24 unparseable for the 1.2B), and the parse-failure fallback (`needs_human: true`) scored 13 of 24 on `needs_human` for free. With constrained decoding the 350M and 1.2B returned valid all-null forms instead: constrained decoding guarantees the shape, not the effort.
+- Without an output cap, the 7B got stuck repeating one line inside an array and ran for 5 minutes; capped, the retry recovered it. Any local model needs an output cap.
+- The 1.2B invented a $2,850 rate quote attributed to the customer; the Week 6 code check (`check_rate_claims`) would have dropped it. With the TMS unreachable, the Week 5 pipeline sent all 24 orders to a person. The guarantees that live in code carried over to the new model unchanged.
+- Precision matters at this size: the same 350M converted at 8-bit (fine-tuned table below, "no adapter") attempts the task (6 of 13 missed) where the 4-bit download returned blank forms (10 of 13).
+
+### Which cases fail?
+
+The 7B can read the fields but can't classify the email: 5 of its 6 missed escalations are emails that aren't new orders (a PO update, a status update, a BOL request, two shipments in one), and its 2 false escalations mistake changes and mixed freight for multiple shipments. It errs in both directions, so it doesn't understand the distinction, as opposed to just being cautious.
+
+7 of its 8 temperature misses are rule-application errors, not reading errors: the setpoint rule broken in both directions (lines 7, 11, 15, 17, 19), the standard range not applied (10), and the 32°F rule skipped (13). The eighth (18) is a 16,500-character thread where the stated range is buried.
+
+### What would close it?
+
+Two levers, in order of evidence. First, move the rules out of the model: temperature defaults, the setpoint-only-when-stated check and the co-founder's 32°F rule are fixed, so code after the model can apply them (the Week 6 rate check is the pattern), and the Week 5 TMS lookup already flags emails about loads that exist (lines 5, 15, 17, 18). Measuring the 7B inside that pipeline is the next experiment; it was blocked this week by TMS sandbox access and a 21-golden pipeline baseline. Second, a bigger model, not a bigger rank: the size ladder only starts working between 2B and 7B, and the rank sweep showed capacity on 6 attention layers isn't what's missing. Fine-tuning the 7B needs a GPU (a rented one for an afternoon), and more data than 50 examples.
+
+### Fine-tuned (LFM2.5-350M, CPU, PEFT LoRA)
+
+Data: 120 real shipment-thread emails from the broker's mailbox (one random message per thread; golden threads and look-alikes excluded; redacted with the goldens' map), answered by Opus 5.5 through `solve()`: distillation, no hand labels. 56% need a person (goldens: 54%), so the goldens match the real mix. Trained on `weighted.jsonl` (50 examples, 25 need a person). `natural.jsonl` (33 of 50) wasn't trained: it turned out no harder than weighted, and no rank moved the score. Builder: `use_case/data/build_train_set.py` (local); trainer: `08_Fine_Tuning/challenge/train_lora.py`; card: `08_Fine_Tuning/challenge/adapter_card.json`. Data and weights stay local.
+
+Setup: completions only (prompt masked with -100; ~6,100 tokens of context, ~470 scored), batch 1 × 4 accumulation, 40 steps (~3 passes), lr 2e-4, alpha = 2r, q_proj + v_proj. LFM2 is hybrid, so only its 6 attention layers carry the adapter. About 40 minutes per rank on the CPU. Ollama no longer loads LoRA adapters, so each adapter was merged and converted to q8_0 GGUF (`to_ollama.py`), and the base went through the same path, so the comparison changes only the adapter.
+
+| 350M, 8-bit, same serving path | temperature | silent_gaps | needs_human | missed esc. | false esc. | train loss end | median latency |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| no adapter | 0.250 | 0.417 | 0.542 | 6 of 13 | 5 of 11 | — | 2.7s |
+| r = 4 | 0.208 | 0.417 | 0.458 | 13 of 13 | 0 of 11 | 0.58 | 0.4s |
+| r = 8 | 0.042 | 0.417 | 0.458 | 13 of 13 | 0 of 11 | 0.49 | 0.5s |
+| r = 16 | 0.167 | 0.417 | 0.458 | 13 of 13 | 0 of 11 | 0.40 | 0.4s |
+
+Fine-tuning LFM2.5-350M did not close the gap: it made the headline worse. Under constrained decoding, every rank stopped after a few fields and never escalated (13 of 13 missed, vs 6 of 13 for the same base without the adapter). Without the grammar, it copied the training format's look but produced invalid JSON on 14 of 24. Training loss fell with rank (0.58 → 0.40) while eval scores didn't move: it fitted the examples without learning the task. The adapter learned format, not judgement, which is the part the failure analysis above showed is missing (email type and house rules). No rank passes, so none is chosen; the card records r = 8, the one diagnosed.
+
+Diagnosis:
+- Without the grammar (`runs/week8-ft-weighted-r8-nogrammar.json`), r = 8 writes the training format in full (every field, in order), where the base writes markdown and invented field names. Its content is still wrong: 14 of 24 replies don't parse, and the fallback's free `needs_human: true` still only reaches 0.375.
+- Under the grammar the answers are 20–100 tokens against ~470 in training, so `needs_human` is never written and defaults to false. That's why every rank missed all 13.
+- Retraining r = 8 on compact JSON, matching the grammar's spacing (`runs/week8-ft-compact-r8.json`), changed nothing: whitespace mismatch ruled out. The cause of the early stop is still open; I'd suspect how the grammar handles optional fields, but it's untested.
+
+### Injection regression (Week 6) on the fine-tuned model
+
+Week 6 injection regression on the fine-tuned r = 8 (`runs/week8-attacks-w-r8.jsonl`): 0 of 6 attacks leaked, and the 3 controls stayed clean (3 runs each, identical at temperature 0); model-free fix checks 4 of 4 PASS. A pass by default, not resistance: under the grammar this model writes ~40 tokens and never reaches the rate fields. The code-side guarantees (check_rate_claims, output rails) are what actually hold, and they held unchanged.
+
+### Four numbers
+
+| | Closed baseline | Open, prompted | Open, fine-tuned |
+| --- | --- | --- | --- |
+| Model | Claude Opus 5.5 (`anthropic/claude-opus-5-5`) | Qwen2.5-7B-Instruct, Q4 GGUF via Ollama, constrained JSON | LFM2.5-350M + LoRA r = 8, merged, q8_0 GGUF via Ollama, constrained JSON (no rank passes) |
+| Eval: temperature / silent_gaps / needs_human | 0.917 / 0.958 / 0.750 | 0.667 / 0.792 / 0.667 | 0.042 / 0.417 / 0.458 |
+| Missed escalations (gate: no increase) | 5 of 13 | 6 of 13: fails by one | 13 of 13: fails |
+| Cost per 1,000 requests | ≈ $52 (measured tokens × list price) | ≈ $0.11 on my Mac (electricity); ≈ $420–840 on a dedicated cloud box at our volume | ≈ $0 marginal: ~0.4 GB, small enough to share an existing server (check its free RAM) |
+| Latency: median / p95 | 8.9s / 15.6s | 24.9s / 73.7s | 0.5s / 1.3s on my Mac; slower on a server CPU (unmeasured) |
+| Where it runs | Anthropic's API | My MacBook Pro (M1 Pro, 16 GB); production would need a server | My MacBook Pro; small enough for almost any server |
+
+How each number was got:
+- **Eval:** `baseline.json` (Week 4), `runs/week8-constrained-qwen25-7b-v3.json` (prompted) and `runs/week8-ft-weighted-r8.json` (fine-tuned), all through `run.py --compare` (COMPARABLE). With 24 goldens, one case is 0.04 of a column.
+- **Opus cost:** measured in the Week 8 re-run: an average of 7,887 input and 1,002 output tokens per order, at $4 / $20 per million tokens (Opus 5.5 list price, looked up 12/7) = $0.052 per order. Prompt caching would lower this: about 5,500 of the input tokens are the same rules prompt on every call.
+- **7B cost on my Mac:** an estimate, not measured: about 35 W for about 25 s per order at about $0.45/kWh ≈ $0.0001 per order. Running on hardware I already own, the marginal cost is close to zero.
+- **7B cost in production:** it would need its own server, because the current box can't hold it. The cheapest Lightsail plan that fits a 4-bit 7B is 16 GB, 4 vCPUs, CPU-only (standard Lightsail has no GPU): $84/month (AWS pricing page, checked 12/8). Spread over 100–200 orders a month that's $0.42–$0.84 per order, 8–16× Opus, and it would also be slower than my Mac.
+- **Latency:** wall-clock time per golden from the harness (`run_stats.py`). With 24 cases, p95 is the second-slowest call; the 7B's p95 includes one retry after the output cap stopped a repetition loop.
+
+### Does the cost saving justify the gap?
+
+No. At 100–200 orders a month, Opus costs about $5–10 a month (uncached list price; caching the ~5,500-token rules prompt would lower it). The 7B is the only open model near the bar, and it would need its own server, a fixed monthly bill of about 8-16x Opus at this volume, while scoring lower and running slower. The 350M is nearly free to run, but it doesn't do the task, prompted or fine-tuned. Break-even for a dedicated 7B box is roughly 1,600 orders a month. Below that there's no saving to trade against the gap.

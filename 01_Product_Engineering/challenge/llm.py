@@ -86,7 +86,7 @@ def stream_reply(message: str, history: list[dict] | None = None):
             yield reply
 
 
-def complete(message: str, system: str, history: list[dict] | None = None) -> str:
+def complete(message: str, system: str, history: list[dict] | None = None, schema: dict | None = None) -> str:
     """Return the model's whole reply at once (no streaming).
 
     For structured answers like the order-intake JSON: half a JSON object is
@@ -97,9 +97,21 @@ def complete(message: str, system: str, history: list[dict] | None = None) -> st
     LiteLLM to quietly leave out any setting the chosen model doesn't support,
     instead of failing the whole call.
     """
+    # TC8: settings for local open models only. Hosted models (the Opus baseline) are unchanged.
+    local = MODEL.startswith(("ollama/", "ollama_chat/"))
+    extra = {}
+    if local:
+        extra["max_tokens"] = 2048     # Ollama's default is no limit; a grammar can then loop forever
+    if schema and local and not os.getenv("LLM_NO_GRAMMAR"):
+        # Constrained decoding: Ollama turns the JSON schema into a grammar.
+        extra["response_format"] = {"type": "json_schema",
+                                    "json_schema": {"name": "Response", "schema": schema}}
+    if local and "qwen3" in MODEL:
+        message = message + "\n/no_think"      # Qwen3's switch for skipping its long reasoning
     response = completion(model=MODEL, messages=_build_messages(message, history, system),
-                          temperature=0, drop_params=True, timeout=TIMEOUT_S,
-                          num_retries=NUM_RETRIES, **_provider_kwargs())
+                          temperature=0, drop_params=True,
+                          timeout=300 if local else TIMEOUT_S,   # a slow local call is slow, not broken
+                          num_retries=NUM_RETRIES, **_provider_kwargs(), **extra)
     # Print what each call actually used, so cost per order is measured, not guessed (Step 13).
     usage = getattr(response, "usage", None)
     if usage:
