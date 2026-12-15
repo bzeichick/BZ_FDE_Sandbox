@@ -517,3 +517,44 @@ def apply_memory(conn, draft: dict, *, customer_acct: str | None, order_ref: str
                       "note": f"From memory: confirmed by {site['confirmed_by']} on {site['confirmed_at']}"})
     draft["memory_fills"] = fills       # for the approver: every value memory filled, marked as such
     return draft, fills
+
+
+# ---------------------------------------------------------------------------
+# Whose memory an order may use (Week 7 feedback): the key comes from the envelope
+# ---------------------------------------------------------------------------
+def customer_for_sender(sender: str | None, *, verified: bool, accounts: dict[str, str],
+                        internal_domain: str) -> str | None:
+    """The TMS customer account for an email, from its ENVELOPE only: the address the mail system
+    delivered it from, and whether the mail system verified that sender (in production, Microsoft 365
+    marks it internal, or its sender check passed). Never from order_text: a From line inside the body
+    is text anyone can type (TC6 h3).
+
+    Returns None, so memory stays off, when the sender isn't verified, is the broker's own staff (an ops
+    forward or the broker's reply: the customer is someone else in the thread, and picking them out of
+    the thread is the risky step), or isn't a known customer."""
+    if not sender or not verified:
+        return None
+    domain = sender.rsplit("@", 1)[-1].strip().strip(">").lower()
+    if domain == internal_domain.lower():
+        return None
+    return accounts.get(domain)
+
+
+def use_memory(conn, request, response):
+    """The one place memory touches an order: code, after the model call (the model never sees memory).
+    The customer comes only from request.customer_acct, which the caller sets with customer_for_sender()
+    from the verified envelope. Without one, memory is off and the approver is told why.
+    Returns a new Response with memory_fills and memory_note set."""
+    from schema import Response
+    draft = json.loads(response.model_dump_json())
+    draft.pop("order_status", None)                  # computed from rate_usd, not an input
+    if not request.customer_acct:
+        draft.update(memory_fills=[], memory_note="Memory not used: no verified customer for this email.")
+        return Response.model_validate(draft)
+    refs = draft.get("refs") or []
+    order_ref = refs[0] if refs else f"received {request.received_date}"
+    new, fills = apply_memory(conn, draft, customer_acct=request.customer_acct, order_ref=order_ref)
+    new["memory_note"] = (f"{len(fills)} value(s) filled from memory; check them." if fills
+                          else "Memory checked; nothing on file filled this order.")
+    return Response.model_validate(new)
+

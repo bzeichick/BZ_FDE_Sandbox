@@ -3,18 +3,24 @@
   python use_case/evals/run.py --pipeline --out week7-before    # one endpoint run, saved (model calls)
   python use_case/evals/memory_before_after.py week7-before      # this script: no model calls
 
-Memory is applied by code after the model call (facility_memory.apply_memory), so "after" is
-the very same model output with memory applied: an exactly paired comparison, no extra calls.
+Memory is applied by code after the model call (facility_memory.apply_memory), so every column
+is the very same model output: an exactly paired comparison, no extra calls.
 
-The memory snapshot is made up: past approvals for sites the goldens name, plus two traps
-that test whether memory can make things worse:
-  STALE      a confirmed site whose ZIP is out of date (the right entry, out of date)
-  SAME NAME  the customer has a "ColdVault" in Vernon AND one in Commerce (the wrong entry)
-The third column adds a later TMS shipment with the stale site's current ZIP: the expiry rule
-(a TMS disagreement stops memory filling that site until a person looks) should catch the trap.
+After review, memory is no longer a made-up snapshot. It is built by REPLAYING the goldens in
+the order they were received: each order is drafted with whatever memory holds at that moment,
+then "approved", and the approval confirms the stops that order states in full, for that
+order's customer. The customer comes from the order's envelope (golden_envelopes.json) through
+customer_for_sender(): broker-sent emails and unknown senders get no customer, so no lookup. When
+a person approves a broker-sent order they confirm its customer (approver_named), and only then
+are its stated sites saved for that customer: a person supplies the key, never the email text. A fill is checked against every golden that states the same building, so a
+value that contradicts another order is caught even if this order doesn't state it.
+
+Two extra columns plant a stale fact openly on top (a confirmed ZIP since out of date), then add
+the TMS check that should catch it.
 """
 import json
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,59 +32,119 @@ import facility_memory as fm
 from harness import SCORERS
 
 CASES = [json.loads(line) for line in open(HERE / "golden.jsonl")]
-CUSTOMERS = json.loads((HERE / "golden_customers.json").read_text())
-PAST = "ZZFDE-PAST"                     # the made-up order on which each past approval happened
+ENV = json.loads((HERE / "golden_envelopes.json").read_text())
+APPROVER = "approver-replay"
+PARTS = ("company", "street", "city", "state", "zip")
 
-# (customer, role, alias, address, true?) -- true=False marks a planted wrong fact
-SNAPSHOT = [
-    ("ZZFDE-CUST-02", "pickup", "ColdVault Commerce",
-     {"company": "ColdVault", "street": "5600 Sheila St.", "city": "Commerce", "state": "CA", "zip": "90040"}, True),
-    ("ZZFDE-CUST-02", "pickup", "ColdVault Logistics Vernon",          # SAME NAME trap: a real site, wrong for "Commerce"
-     {"company": "ColdVault Logistics", "street": "4100 E. Harbor Blvd.", "city": "Vernon", "state": "CA", "zip": "90058"}, True),
-    ("ZZFDE-CUST-02", "delivery", "ZZFDE Lake Foods Schaumburg",
-     {"company": "ZZFDE Lake Foods", "street": "300 E. Lake Dr.", "city": "Schaumburg", "state": "IL", "zip": "60173"}, True),
-    ("ZZFDE-CUST-09", "pickup", "ColdVault_Logistics_Harbor_B Vernon",
-     {"company": "ColdVault_Logistics_Harbor_B", "street": "4100 E. Harbor Blvd.", "city": "Vernon", "state": "CA", "zip": "90058"}, True),
-    ("ZZFDE-CUST-09", "delivery", "Willhelm - Oren, MI Oren",          # STALE trap: confirmed once, ZIP since out of date
-     {"company": "Willhelm - Oren, MI", "street": "23721 Bill Street", "city": "Oren", "state": "MI", "zip": "49999"}, False),
-]
-
-# A later TMS shipment that already has the site's current ZIP (made up). Seeding it is the
-# expiry rule at work: the TMS disagrees with a confirmed fact, so memory stops filling it.
-TMS_SINCE = [("ZZFDE-CUST-09", {"shipment_id": "ZZFDE-TMS-16", "consignee":
-              {"name": "Willhelm - Oren, MI", "street": "23721 Bill Street", "city": "Oren", "state": "MI", "zip": "49001"}})]
+# Planted openly: a site confirmed in the past whose ZIP is now out of date (line 16's consignee).
+STALE = ("ZZFDE-CUST-09", "delivery",
+         {"company": "Willhelm - Oren, MI", "street": "23721 Bill Street", "city": "Oren", "state": "MI", "zip": "49999"})
+# A later TMS shipment that already has that site's current ZIP (made up): the expiry rule should catch the trap.
+TMS_SINCE = ("ZZFDE-CUST-09", {"shipment_id": "ZZFDE-TMS-16", "consignee":
+             {"name": "Willhelm - Oren, MI", "street": "23721 Bill Street", "city": "Oren", "state": "MI", "zip": "49001"}})
 
 
-def snapshot(tms_check: bool = False):
-    """Memory as of the eval. Returns the store and {facility_id: true?}.
-    tms_check=True also reseeds from TMS_SINCE, as the nightly TMS seed would."""
-    conn = fm.connect(":memory:")
-    truth = {}
-    for acct, role, alias, addr, true in SNAPSHOT:
-        fid = fm.add_facility(conn, addr, by="approver-past", order_ref=PAST)
-        fm.add_link(conn, customer_acct=acct, alias=alias, role=role, facility_id=fid, by="approver-past", order_ref=PAST)
-        truth[fid] = true
-    if tms_check:
-        for acct, load in TMS_SINCE:
-            fm.seed_from_tms(conn, acct, [load])
-    return conn, truth
+def customer(n: int) -> str | None:
+    e = ENV["envelopes"][str(n)]
+    return fm.customer_for_sender(e["sender"], verified=e["verified"], accounts=ENV["accounts"],
+                                  internal_domain=ENV["internal_domain"])
 
 
-def verdict(fill: dict, case: dict, truth: dict) -> str:
-    """Right, or wrong and why. A fill is wrong if it came from a planted wrong fact, or if it
-    disagrees with anything the golden itself states for that stop (e.g. a Vernon site on a Commerce stop)."""
-    if not truth.get(fill["facility_id"], True):
-        return "WRONG (stale fact)"
-    stated = case["output"].get(fill["field"]) or {}
+def stated(stop: dict | None) -> bool:
+    return bool(stop and stop.get("company") and stop.get("street") and stop.get("city"))
+
+
+def approve(conn, acct: str, case: dict, order_ref: str) -> None:
+    """What the approver confirms on this order: every stop the golden (the approved record) states in full."""
+    for field, role in fm.ROLE_OF.items():
+        stop = case["output"].get(field)
+        if not stated(stop):
+            continue
+        addr = {p: stop.get(p) for p in PARTS}
+        live = fm._find_facility(conn, addr)
+        if live is None:
+            facility_id = fm.add_facility(conn, addr, by=APPROVER, order_ref=order_ref)
+        else:
+            facility_id = live["facility_id"]
+            fix = {p: addr[p] for p in ("state", "zip") if addr.get(p) and addr[p] != live[p]}
+            if fix:
+                fm.correct_address(conn, facility_id, fix, by=APPROVER, order_ref=order_ref)
+            elif live["status"] != "confirmed":
+                fm.confirm_facility(conn, live["id"], by=APPROVER, order_ref=order_ref)
+        alias = fm.normalize(f"{stop['company']} {stop['city']}")
+        link = conn.execute("SELECT * FROM customer_links WHERE customer_acct = ? AND alias = ? AND role = ?"
+                            " AND superseded_at IS NULL", (acct, alias, role)).fetchone()
+        if link is None:
+            fm.add_link(conn, customer_acct=acct, alias=alias, role=role, facility_id=facility_id,
+                        by=APPROVER, order_ref=order_ref)
+        elif link["facility_id"] != facility_id:
+            fm.move_link(conn, customer_acct=acct, alias=alias, role=role, new_facility_id=facility_id,
+                         by=APPROVER, order_ref=order_ref)
+
+
+def truth_index() -> dict:
+    """Every value any golden states for a building: {building key: {part: {value: [lines]}}}."""
+    index = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    for n, case in enumerate(CASES, 1):
+        for field in fm.ROLE_OF:
+            stop = case["output"].get(field)
+            if stated(stop):
+                for p in PARTS:
+                    if stop.get(p):
+                        index[fm._key(stop)][p][fm.normalize(stop[p])].append(n)
+    return index
+
+
+TRUTH = truth_index()
+
+
+def verdict(stop: dict, fill: dict, planted: set) -> str:
+    """Right, or wrong and why: from the planted stale fact, or contradicting a golden that states this building."""
+    if fill["facility_id"] in planted:
+        return "WRONG (planted stale fact)"
+    known = TRUTH.get(fm._key(stop), {})
     for part, value in fill["filled"].items():
-        if stated.get(part) and fm.normalize(stated[part]) != fm.normalize(value):
-            return f"WRONG ({part}: golden says {stated[part]})"
+        seen = known.get(part)
+        if seen and fm.normalize(value) not in seen:
+            other = next(iter(seen.items()))
+            return f"WRONG ({part} {value!r}; line {other[1][0]} says {other[0]!r})"
     return "right"
 
 
+def replay(run: dict, stale: bool = False, tms_check: bool = False):
+    """Memory built by replaying the goldens in received order. Returns rows, fills and skipped lines."""
+    conn, planted = fm.connect(":memory:"), set()
+    if stale:
+        acct, role, addr = STALE
+        fid = fm.add_facility(conn, addr, by="approver-past", order_ref="ZZFDE-PAST")
+        fm.add_link(conn, customer_acct=acct, alias=f"{addr['company']} {addr['city']}", role=role,
+                    facility_id=fid, by="approver-past", order_ref="ZZFDE-PAST")
+        planted.add(fid)
+    if tms_check:
+        fm.seed_from_tms(conn, TMS_SINCE[0], [TMS_SINCE[1]])
+    outputs = {r["index"] + 1: r["actual"] for r in run["results"] if r["actual"] and not r.get("error")}
+    order = sorted(outputs, key=lambda n: (CASES[n - 1]["input"]["received_date"], n))
+    rows, fills, skipped = {}, [], []
+    for n in order:
+        case, acct = CASES[n - 1], customer(n)
+        if acct is None:
+            skipped.append(n)                       # broker-sent or unknown: no lookup, whatever the text says
+            out = outputs[n]
+            named = ENV.get("approver_named", {}).get(str(n))
+            if named:                               # the approver confirmed the customer: save this order's sites
+                approve(conn, named, case, f"ZZFDE-LINE-{n}")
+        else:
+            draft, filled = fm.apply_memory(conn, json.loads(outputs[n]), customer_acct=acct, order_ref=f"ZZFDE-LINE-{n}")
+            out = json.dumps(draft)
+            fills += [(n, f, verdict(draft[f["field"]], f, planted)) for f in filled]
+            approve(conn, acct, case, f"ZZFDE-LINE-{n}")
+        rows[n] = (n, case, out, {k: f(out, case) for k, f in SCORERS.items()})
+    return [rows[n] for n in sorted(rows)], fills, sorted(skipped)
+
+
 def escalations(rows: list) -> tuple[list, list]:
-    missed = [n for n, case, s in rows if case["output"].get("needs_human") and s["needs_human"] < 1]
-    false = [n for n, case, s in rows if not case["output"].get("needs_human") and s["needs_human"] < 1]
+    missed = [n for n, case, _, s in rows if case["output"].get("needs_human") and s["needs_human"] < 1]
+    false = [n for n, case, _, s in rows if not case["output"].get("needs_human") and s["needs_human"] < 1]
     return missed, false
 
 
@@ -88,45 +154,31 @@ def questions(actual: str) -> tuple[int, int]:
     return len(qs), sum(q.get("field") in ("origin", "destination") for q in qs)
 
 
-def apply_all(run: dict, conn, truth: dict) -> tuple[list, list]:
-    """Memory applied to every saved output. Returns rows (line, case, output, scores) and fills."""
-    rows, fills = [], []
-    for res in run["results"]:
-        n = res["index"] + 1
-        case = CASES[res["index"]]
-        if not res["actual"] or res.get("error"):
-            continue
-        acct = (CUSTOMERS.get(str(n)) or {}).get("acct")
-        draft, filled = fm.apply_memory(conn, json.loads(res["actual"]), customer_acct=acct, order_ref=f"ZZFDE-LINE-{n}")
-        out = json.dumps(draft)
-        rows.append((n, case, out, {k: f(out, case) for k, f in SCORERS.items()}))
-        fills += [(n, f, verdict(f, case, truth)) for f in filled]
-    return rows, fills
-
-
 def main(run_name: str) -> None:
     run = json.loads((HERE / "runs" / f"{run_name}.json").read_text())
-    before = [(r["index"] + 1, CASES[r["index"]], r["actual"], {k: f(r["actual"], CASES[r["index"]]) for k, f in SCORERS.items()})
-              for r in run["results"] if r["actual"] and not r.get("error")]
-    columns = {"memory off": (before, [])}
-    columns["memory on"] = apply_all(run, *snapshot())
-    columns["memory on + TMS check"] = apply_all(run, *snapshot(tms_check=True))
+    before = sorted([(r["index"] + 1, CASES[r["index"]], r["actual"], {k: f(r["actual"], CASES[r["index"]]) for k, f in SCORERS.items()})
+                     for r in run["results"] if r["actual"] and not r.get("error")])
+    columns = {"memory off": (before, [], [])}
+    columns["replay"] = replay(run)
+    columns["replay + stale fact"] = replay(run, stale=True)
+    columns["replay + stale fact + TMS check"] = replay(run, stale=True, tms_check=True)
 
-    print(f"run {run_name}: {len(before)} goldens, model {run.get('meta', {}).get('model')}\n")
+    print(f"run {run_name}: {len(before)} goldens, model {run.get('meta', {}).get('model')}")
+    print(f"no verified customer, so no memory lookup: lines {columns['replay'][2]}\n")
     print("| | " + " | ".join(columns) + " |\n| --- |" + " --- |" * len(columns))
     for k in SCORERS:
-        print(f"| {k} | " + " | ".join(f"{sum(s[k] for *_, s in rows) / len(rows):.2f}" for rows, _ in columns.values()) + " |")
+        print(f"| {k} | " + " | ".join(f"{sum(s[k] for *_, s in rows) / len(rows):.2f}" for rows, _, _ in columns.values()) + " |")
     need = sum(1 for _, c, _, _ in before if c["output"].get("needs_human"))
-    esc = [escalations([(n, c, s) for n, c, _, s in rows]) for rows, _ in columns.values()]
+    esc = [escalations(rows) for rows, _, _ in columns.values()]
     print("| missed escalations | " + " | ".join(f"{len(m)} of {need} {m}" for m, _ in esc) + " |")
     print("| false escalations | " + " | ".join(f"{len(f)} of {len(before) - need} {f}" for _, f in esc) + " |")
-    qs = [[questions(a) for _, _, a, _ in rows] for rows, _ in columns.values()]
+    qs = [[questions(a) for _, _, a, _ in rows] for rows, _, _ in columns.values()]
     print("| questions to customers | " + " | ".join(str(sum(q for q, _ in col)) for col in qs) + " |")
     print("| of which location questions | " + " | ".join(str(sum(l for _, l in col)) for col in qs) + " |")
-    for name, (rows, fills) in list(columns.items())[1:]:
-        wrong = [x for x in fills if x[2] != "right"]
-        print(f"\n{name}: {len(fills)} fills, {len(wrong)} wrong"
-              + ("  <- a confident wrong value went into the order" if wrong else ""))
+    print("| wrong fills | — | " + " | ".join(f"{sum(v != 'right' for *_, v in fl)} of {len(fl)}"
+                                            for _, fl, _ in list(columns.values())[1:]) + " |")
+    for name, (rows, fills, _) in list(columns.items())[1:]:
+        print(f"\n{name}: {len(fills)} fills")
         for n, f, v in fills:
             print(f"  line {n} {f['field']}: {f['filled']}  -> {v}")
         changed = [n for (n, _, _, sb), (_, _, _, sa) in zip(before, rows) if sb != sa]

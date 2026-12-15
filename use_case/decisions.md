@@ -140,7 +140,7 @@ Kind: semantic memory of confirmed pickup and delivery facilities (decision row 
 
 Tests (`use_case/evals/memory_tests.py`, run first on every `run.py`, no model calls): staleness (a correction reaches both customers with the same facility ID; a reseed with the old ZIP logs a conflict and changes nothing; a move changes only the customer who moved), cost saving (golden lines 3–4: 3 → 2 questions once the consignee is confirmed, the unnamed pickup still asked, `needs_human` still true), truthfulness (the explanation is built by code from `memory_events` and must match it on who confirmed, on which order, where it was used and for which customer; a plausible false explanation must fail) and leakage (two customers, the same lookups: a shared site with private details, the same name for different sites, a site only one customer uses). Each test was also run against a deliberately broken memory and failed. The leakage test found a real leak on its first run: the shared address row carried another customer's TMS shipment IDs. Fixed by keeping everything about a customer on its link.
 
-Before/after (`memory_before_after.py week7-before`): one pipeline run on 24 goldens (Opus 5.5, 11/29), scored three ways, so every column is the same model outputs. The memory snapshot is made up: past approvals for sites the goldens name, plus two traps, a stale ZIP and the same name for two sites. The third column adds one later TMS shipment that already has the stale site's current ZIP, as the nightly TMS seed would.
+Before/after as first submitted (superseded by the review fixes below: the snapshot was made up, and the customer key hand-labelled): one pipeline run on 24 goldens (Opus 5.5, 11/29), scored three ways, so every column is the same model outputs. The memory snapshot is made up: past approvals for sites the goldens name, plus two traps, a stale ZIP and the same name for two sites. The third column adds one later TMS shipment that already has the stale site's current ZIP, as the nightly TMS seed would.
 
 | | memory off | memory on | memory on + TMS check |
 | --- | --- | --- | --- |
@@ -156,6 +156,36 @@ Before/after (`memory_before_after.py week7-before`): one pipeline run on 24 gol
 The same-name trap held in both: line 3's "ColdVault" in Commerce was filled with the Commerce site, not the Vernon one. **The stale trap got through with memory alone, and the Week 4 score rewarded it**: on line 16 the model never asked for the ZIP (the only `silent_gaps` miss), memory filled it with an out-of-date ZIP, and `silent_gaps` went to 1.00. The Week 4 scorers can't tell a right fill from a wrong one; only the fills list in this report can. This was staleness (the right entry, out of date), not retrieval, so the fix was an expiry rule, not better matching: a confirmed fact stops filling once the TMS or an order disagrees with it, until a person re-confirms. With that rule the stale ZIP isn't filled, the line 16 gap shows again as the model's own miss, and the savings stay. The rule only helps once the TMS has seen the new value; a site that changed and hasn't shipped since still fills from memory, and the customer's confirmation is the last check. `test_staleness` covers the rule and fails without it.
 
 Not wired into the app: the course `Request` carries no customer account, and memory must never guess one (a guessed customer is how sites leak). The before/after applies `apply_memory` to saved endpoint outputs, the same code path `solve()` would run. ColdLade matches customers by their verified TMS account, which is where this goes in production.
+
+### Week 7 review fixes (12/15)
+
+Two reviewers (Ismael, Ovo) found the before/after above was flattering in two ways, and both were right.
+
+**The customer key was hand-labelled.** `golden_customers.json` gave 5 broker-sent lines (5, 8, 20, 22, 24) a customer read from their thread, which is the risky step the design forbids: a forged From line inside an email (TC6 h3) could pick whose sites fill the order. Now the key enters `solve()` only through `Request.customer_acct`, set by the caller from the email's envelope: `customer_for_sender()` maps a verified sender's domain to a TMS account, and broker staff, unverified and unknown senders get none. Without a key, `use_memory()` makes no lookup and tells the approver "Memory not used: no verified customer for this email." The model never sees the key, and the memory fields (`memory_fills`, `memory_note`) are hidden from it. When a person approves a broker-sent order and confirms its customer on the approval page, that order's stated sites are saved for that customer: a person supplies the key, never the text. `golden_envelopes.json` replaces `golden_customers.json`.
+
+**The snapshot was made up, and one of its "right" fills was wrong.** I invented "5600 Sheila St." for line 3's pickup; line 8, from the same customer a day earlier, says 5500. The verdict only compared parts the golden itself stated, and golden 3 has no street. Now memory is built by replaying the goldens in the order received (each approval confirms the stops it states, for its own customer), and every fill is checked against every golden that states the same building.
+
+| | memory off | replay | + planted stale ZIP | + TMS check |
+| --- | --- | --- | --- | --- |
+| questions to customers | 42 | 41 | 41 | 41 |
+| location questions | 16 | 15 | 15 | 15 |
+| missed / false escalations | 1 of 13 / 1 of 11 | same | same | same |
+| wrong fills | — | 0 of 1 | 1 of 2 | 0 of 1 |
+
+The one real fill is Ismael's case: line 3's pickup gets 5500 Sheila St from line 8, confirmed when line 8 was approved. **42 → 39 was a ceiling, not a rate:** the goldens span two years and 11 customers, so they rarely repeat a site before an order needs it.
+
+**The real rate, from the broker's TMS history** (`replay_tms_history.py ~/ColdLade`, counts only, nothing committed): 389 shipments, 21 customers, created 7/28–12/4, replayed oldest first. The customer is each shipment's TMS owner account, a verified key. What stands in for the approver's confirmation decides what counts as on file, so both are reported:
+
+| stand-in for "a person confirmed it" | stops | already on file, right ZIP | on file, different ZIP | not on file |
+| --- | --- | --- | --- | --- |
+| loose: any earlier TMS shipment | 776 | 425 (55%) | 29 (3.7%) | 322 (41%) |
+| strict: same name and ZIP on 2+ earlier shipments | 776 | 331 (43%) | 14 (1.8%) | 431 (56%) |
+
+The loose stand-in is a looser rule than `apply_memory` enforces (an ops typo counts as confirmed), so it is an upper bound; strict is closer to "checked". Of the different-ZIP cases, 22 of 29 (loose) and 10 of 14 (strict) are in a different 3-digit ZIP area: another building with the same name, which this design's name-plus-city key would not fill. That leaves about 7 and 4, roughly 1% and 0.5% of stops, as true stale fills, the cases the TMS check and the customer's confirmation must catch. Limits: the exports carry name and ZIP but no street; the dates mix create dates and planned ship dates; and a hit means memory had the site, not that the order email was missing it, so this is a hit rate, not questions saved.
+
+**Tests:** `test_cost_saving` now runs through `apply_memory` itself (the test's own copy of the fill rule is gone), with a case where the order's ZIP disagrees and nothing fills. New `test_whose_memory`: a broker-sent email makes no lookups; an unverified sender gets no customer; broker staff never count as a customer even if their domain is mapped; customer B quoting A's whole thread resolves to B and gets nothing of A's. Each new check fails against a deliberately broken version.
+
+**For ColdLade:** reading its code during this review, a staff forward's customer is taken as the most common outside domain in the headers and quoted thread, and that choice picks the verified account, bill-to and profile defaults. Added to the product wiki as a proposed open item (customer key on staff forwards), with facility memory as a later feature.
 
 ## Week 8 — fine-tuning
 
