@@ -530,6 +530,11 @@ def model_schema() -> dict:
         schema["properties"].pop(name, None)
         if name in schema.get("required", []):
             schema["required"].remove(name)
+    # TC8 review: the model must always say whether a person is needed. Listed as required in the
+    # schema it's shown (and in the grammar a local model is held to), so leaving it out isn't allowed.
+    schema.setdefault("required", [])
+    if "needs_human" not in schema["required"]:
+        schema["required"].append("needs_human")
     return schema
 
 
@@ -558,6 +563,10 @@ def solve(request: Request, context: str = "") -> Response:
         except ValidationError as error:
             last_error = str(error)[:1500]
             continue
+        if "needs_human" not in draft.model_fields_set:
+            # The model never answered "does a person need to look?". No answer goes to a person, never to "no".
+            draft.needs_human = True
+            draft.needs_human_reason = "The draft didn't say whether a person needs to look; please check it."
         return check_rate_claims(draft, request.order_text)
 
     return Response(
