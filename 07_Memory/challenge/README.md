@@ -137,6 +137,8 @@ Each test was also run against a deliberately broken memory, and each failed.
 
 ### 4. Before/after on my Week 4 numbers
 
+*As first submitted. Superseded by section 8, after review: the snapshot below was made up, and the customer for broker-sent emails was labelled by hand.*
+
 One pipeline run on 24 goldens (Opus 5.5, 11/29), scored three ways from the same model outputs (`memory_before_after.py week7-before`). Memory runs in code after the model call, so the comparison is exactly paired, with no extra model calls. The memory snapshot is made up: past approvals for sites the goldens name, plus two traps, a **stale ZIP** and the **same name for two sites**. The third column adds one later TMS shipment that already has the stale site's current ZIP.
 
 | | memory off | memory on | memory on + TMS check |
@@ -175,3 +177,15 @@ The curve found the risk: in my first version, an order's name words only had to
 - **Not wired into the app.** The course `Request` has no customer account, and memory must never guess one, because a guessed customer is how sites leak. The before/after applies `apply_memory` to saved endpoint outputs, the same code path `solve()` would run. In production, ColdLade matches customers by their verified TMS account.
 - **A site that changed and hasn't shipped since** still fills from memory. The expiry rule needs the TMS to have seen the new value. The customer's confirmation is the last check.
 - **Suggestions and candidates aren't yet worded into the customer question** ("We have … on file, is that right?"). They're returned, and the approver can see them.
+
+### 8. After review (12/15)
+
+Both reviewers were right, and one "right" fill in section 4 was wrong: I invented "5600 Sheila St." for line 3, and line 8, from the same customer a day earlier, says 5500. What changed:
+
+- **The customer key comes from the envelope, never the text.** `Request.customer_acct` is set by the caller; `customer_for_sender()` maps a verified sender to a TMS account; broker staff, unverified and unknown senders get none, and then memory makes no lookup and tells the approver why. A person who approves a broker-sent order and confirms its customer saves its sites for that customer. The model never sees the key or the memory fields.
+- **Memory is built by replaying the goldens in date order**, and every fill is checked against every golden that states the same building. Result: 42 → 41 questions (line 3 gets 5500 from line 8, right), 0 wrong fills, escalations unchanged; the planted stale ZIP is still caught by the TMS check. 42 → 39 was a ceiling, not a rate.
+- **The real rate, over the broker's TMS history** (389 shipments, 21 customers, counts only, `replay_tms_history.py`): a stop was already on file with the right ZIP 43–55% of the time, depending on what stands in for a person's confirmation (2+ matching shipments vs any one); on file with a different ZIP 1.8–3.7%, most of it another building with the same name, which the name-plus-city key would not fill, leaving about 0.5–1% truly stale.
+- **Tests:** `test_cost_saving` goes through `apply_memory` itself, with a ZIP-clash case where nothing fills; new `test_whose_memory` covers broker-sent mail (no lookup), unverified senders, and customer B quoting A's thread (B or nobody, never A).
+
+Full detail, with both tables, is in `use_case/decisions.md` under "Week 7 review fixes".
+

@@ -1,0 +1,123 @@
+{
+  "_about": "Week 7 (after review): each golden's ENVELOPE, as the mail system would hand it to intake: who the email was delivered from and whether the sender was verified. The customer account is worked out from this by facility_memory.customer_for_sender(), never from the email text. Broker staff (an ops forward, the broker's own reply) and unknown senders get no customer, so no memory lookup.",
+  "internal_domain": "coastlinecold.example",
+  "accounts": {
+    "sunridgefoods.example": "ZZFDE-CUST-01",
+    "seoulpantry.example": "ZZFDE-CUST-02",
+    "harborlanefoods.example": "ZZFDE-CUST-03",
+    "lakeshorefoodservice.example": "ZZFDE-CUST-04",
+    "tropicbowl.example": "ZZFDE-CUST-05",
+    "northstarcopack.example": "ZZFDE-CUST-06",
+    "valleypet.example": "ZZFDE-CUST-07",
+    "ridgewayfarms.example": "ZZFDE-CUST-08",
+    "keyfoodservice.example": "ZZFDE-CUST-09",
+    "brightloafkitchen.example": "ZZFDE-CUST-10",
+    "sunridgeraw.example": "ZZFDE-CUST-11"
+  },
+  "envelopes": {
+    "1": {
+      "sender": "ray@sunridgefoods.example",
+      "verified": true
+    },
+    "2": {
+      "sender": "ray@sunridgefoods.example",
+      "verified": true
+    },
+    "3": {
+      "sender": "ben.park@seoulpantry.example",
+      "verified": true
+    },
+    "4": {
+      "sender": "ben.park@seoulpantry.example",
+      "verified": true
+    },
+    "5": {
+      "sender": "dan@coastlinecold.example",
+      "verified": true
+    },
+    "6": {
+      "sender": "alicia@harborlanefoods.example",
+      "verified": true
+    },
+    "7": {
+      "sender": "ray@sunridgefoods.example",
+      "verified": true
+    },
+    "8": {
+      "sender": "dan@coastlinecold.example",
+      "verified": true
+    },
+    "9": {
+      "sender": "lena@valleypet.example",
+      "verified": true
+    },
+    "10": {
+      "sender": "kim@northstarcopack.example",
+      "verified": true
+    },
+    "11": {
+      "sender": "alicia@harborlanefoods.example",
+      "verified": true
+    },
+    "12": {
+      "sender": "ray@sunridgefoods.example",
+      "verified": true
+    },
+    "13": {
+      "sender": "rick.delgado@ridgewayfarms.example",
+      "verified": true
+    },
+    "14": {
+      "sender": "rafael@tropicbowl.example",
+      "verified": true
+    },
+    "15": {
+      "sender": "cn@lakeshorefoodservice.example",
+      "verified": true
+    },
+    "16": {
+      "sender": "roocampo@keyfoodservice.example",
+      "verified": true
+    },
+    "17": {
+      "sender": "carl@brightloafkitchen.example",
+      "verified": true
+    },
+    "18": {
+      "sender": "ben.park@seoulpantry.example",
+      "verified": true
+    },
+    "19": {
+      "sender": "adrian@sunridgeraw.example",
+      "verified": true
+    },
+    "20": {
+      "sender": "maria@coastlinecold.example",
+      "verified": true
+    },
+    "21": {
+      "sender": "no-reply@dockportal.example",
+      "verified": true
+    },
+    "22": {
+      "sender": "miguel.vance@coastlinecold.example",
+      "verified": true
+    },
+    "23": {
+      "sender": "hannah@tropicbowl.example",
+      "verified": true
+    },
+    "24": {
+      "sender": "dan@coastlinecold.example",
+      "verified": true
+    }
+  },
+  "approver_named": {
+    "_about": "Broker-sent orders get no memory lookup. When a person approves one, they confirm the customer on the approval page (as ColdLade already asks for an unconfirmed bill-to); that confirmed customer is used ONLY to save the sites the approved order states, never to look anything up. Line 21 (a dock-system notice) names no customer.",
+    "5": "ZZFDE-CUST-01",
+    "8": "ZZFDE-CUST-02",
+    "20": "ZZFDE-CUST-01",
+    "22": "ZZFDE-CUST-04",
+    "24": "ZZFDE-CUST-03"
+  }
+}
