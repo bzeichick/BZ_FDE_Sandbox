@@ -16,9 +16,9 @@
   "data_rows": 50,
   "data_sha256": "88fd92478ca38113abd4d801e4201083",
   "data_notes": "Distilled: real shipment-thread emails from the broker's mailbox (golden threads excluded), redacted with the goldens' map (partial for other customers), answered by Claude Opus 5.5 through the app's solve(). Trained on completions only, 40 steps, lr 0.0002, batch 1 x 4 accumulation; loss 1.2637 -> 0.4917; 36 min on CPU (M1 Pro). Data and weights stay local; only this card is committed.",
-  "eval_harness": "use_case/evals (24 goldens, headline needs_human); baseline run week8-prompted-lfm25-350m-q8, candidate run week8-ft-weighted-r8",
-  "eval_baseline": 0.5416666666666666,
-  "eval_candidate": 0.4583333333333333,
-  "trained_at": "2026-12-08",
-  "notes": "Does not pass; do not deploy. Under constrained decoding (Ollama JSON-schema grammar) every rank stops after a few fields and never escalates (13/13 missed vs 6/13 for the base); unconstrained, 14/24 replies are invalid JSON. Ranks 4/8/16 scored the same; training loss fell with rank (memorisation, not learning). Compact-JSON retrain ruled out a whitespace mismatch. Served merged into q8_0 GGUF (Ollama no longer loads LoRA adapters). Only 6 attention layers are adapted (LFM2 is hybrid)."
+  "eval_harness": "use_case/evals (24 goldens, headline needs_human); baseline run week8-review-lfm25-350m-q8, candidate run week8-review-ft-r8",
+  "eval_baseline": 0.4166666666666667,
+  "eval_candidate": 0.375,
+  "trained_at": "2026-12-15",
+  "notes": "Does not pass; do not deploy. With needs_human required (TC8 review fix), r = 8 misses 7 of 13 escalations and raises 8 false ones: it does not know when a person is needed (the earlier 13/13 missed was the schema's false default). Under constrained decoding answers stay short; unconstrained, 14/24 replies were invalid JSON. Ranks 4/8/16 scored the same before the fix; training loss fell with rank (memorisation, not learning). Compact-JSON retrain ruled out a whitespace mismatch. Served merged into q8_0 GGUF (Ollama no longer loads LoRA adapters). Only 6 attention layers are adapted (LFM2 is hybrid)."
 }

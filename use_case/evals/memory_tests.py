@@ -112,60 +112,53 @@ WHICH_STOP = {"origin": "pickup", "destination": "delivery"}
 
 def _expected(case: dict) -> dict:
     out = case["output"]
-    return json.loads(out) if isinstance(out, str) else out
+    return json.loads(json.dumps(out)) if isinstance(out, dict) else json.loads(out)   # a fresh copy
 
 
-def _draft_with_memory(conn, case: dict, order_ref: str):
-    """The golden's expected draft with memory applied. A location question is dropped only
-    when memory has a confirmed hit for the stop the order itself names; the filled value
-    becomes a confirmation with its source. A stop the order doesn't name is never looked up,
-    and memory never changes needs_human."""
-    out = _expected(case)
-    questions, confirmations = [], list(out.get("confirmations") or [])
-    for q in out.get("questions") or []:
-        role = WHICH_STOP.get(q["field"])
-        stop = out.get(q["field"]) if role else None
-        hit = None
-        if stop and stop.get("street") and stop.get("city"):
-            hit = fm.recall_by_address(conn, customer_acct=CUSTOMER, role=role, street=stop["street"],
-                                       city=stop["city"], order_ref=order_ref)
-        elif stop and stop.get("company") and stop.get("city"):
-            hit = fm.recall(conn, customer_acct=CUSTOMER, role=role, company=stop["company"],
-                            city=stop["city"], order_ref=order_ref)
-        if hit and hit["fill"]:
-            f = hit["facility"]
-            confirmations.append({"field": q["field"],
-                                  "statement": f"We have {f['company']}, {f['street']}, {f['city']} on file.",
-                                  "source": f"memory: confirmed by {f['confirmed_by']}"})
-        else:
-            questions.append(q)
-    return questions, confirmations, out["needs_human"]
+def _apply(conn, case: dict, order_ref: str, acct: str = CUSTOMER):
+    """The golden's expected draft through the REAL fill rule (facility_memory.apply_memory),
+    so these tests and the app can't drift apart. Returns (questions, confirmations, needs_human, fills)."""
+    draft, fills = fm.apply_memory(conn, _expected(case), customer_acct=acct, order_ref=order_ref)
+    return draft.get("questions") or [], draft.get("confirmations") or [], draft["needs_human"], fills
 
 
 def test_cost_saving():
     """Same customer, same consignee, two orders (golden lines 3 and 4). Once an approver confirms
-    the consignee on the first, the second asks one question fewer, and only that one."""
+    the consignee on the first, the second asks one question fewer, and only that one. And when the
+    order states a ZIP that disagrees with memory, nothing fills."""
     line3, line4 = GOLDENS[2], GOLDENS[3]
     without = _expected(line4)["questions"]
 
     conn = fm.connect(":memory:")
-    q3, _, _ = _draft_with_memory(conn, line3, "SYNC8PO1")
+    q3, _, _, _ = _apply(conn, line3, "SYNC8PO1")
     assert len(q3) == len(_expected(line3)["questions"]), "memory was empty, so line 3 should ask everything"
 
-    # Between the orders: the customer names the consignee, the approver confirms it on line 3's page.
-    site = fm.add_facility(conn, {"company": "ZZFDE Lake Foods", "street": "300 E. Lake Dr.", "city": "Schaumburg",
-                                  "state": "IL", "zip": "60173"}, by="approver-1", order_ref="SYNC8PO1")
-    fm.add_link(conn, customer_acct=CUSTOMER, alias="ZZFDE Lake Foods Schaumburg", role="delivery",
-                facility_id=site, by="approver-1", order_ref="SYNC8PO1")
+    _confirm_consignee(conn)        # between the orders: the approver confirms the consignee on line 3's page
 
-    q4, c4, needs_human = _draft_with_memory(conn, line4, "SYNC9PO1")
+    q4, c4, needs_human, fills = _apply(conn, line4, "SYNC9PO1")
     print(f"        line 4 questions to the customer: {len(without)} without memory, {len(q4)} with")
     assert len(q4) < len(without), f"attempt two not cheaper: {len(without)} -> {len(q4)} questions"
     dropped = [q["field"] for q in without if q not in q4]
     assert dropped == ["destination"], f"memory should drop only the consignee question, dropped {dropped}"
     assert any(q["field"] == "origin" for q in q4), "the unnamed pickup was filled from memory: that is a guess"
     assert needs_human is True, "line 4 names no pickup, so it must still go to a person"
-    assert any(c.get("source", "").startswith("memory") for c in c4), "the filled name must reach the customer as a confirmation"
+    assert any(c["field"] == "destination" for c in c4), "the filled name must reach the customer as a confirmation"
+    assert [f["field"] for f in fills] == ["destination"], f"the approver should see exactly one memory fill, got {fills}"
+
+    # The order's ZIP disagrees with memory (memory has 60174, the order says 60173): nothing fills,
+    # the question stays, a conflict is logged, and the site stops filling until a person looks.
+    clash = fm.connect(":memory:")
+    site = fm.add_facility(clash, {"company": "ZZFDE Lake Foods", "street": "300 E. Lake Dr.", "city": "Schaumburg",
+                                   "state": "IL", "zip": "60174"}, by="approver-1", order_ref="SYNC8PO1")
+    fm.add_link(clash, customer_acct=CUSTOMER, alias="ZZFDE Lake Foods Schaumburg", role="delivery",
+                facility_id=site, by="approver-1", order_ref="SYNC8PO1")
+    q4c, _, _, fills_c = _apply(clash, line4, "SYNC9PO1")
+    assert not fills_c, f"a ZIP clash must not fill anything, got {fills_c}"
+    assert q4c == without, "with a ZIP clash every question must stay"
+    conflicts = clash.execute("SELECT COUNT(*) FROM memory_events WHERE event = 'conflict'").fetchone()[0]
+    assert conflicts == 1, f"the ZIP clash should log 1 conflict, found {conflicts}"
+    again = fm.recall_by_address(clash, customer_acct=CUSTOMER, role="delivery", street="300 E. Lake Dr.", city="Schaumburg")
+    assert again["result"] == "conflict", f"after the clash the site must stop filling, got {again['result']}"
 
 
 def _confirm_consignee(conn) -> None:
@@ -207,7 +200,7 @@ def test_truthfulness():
     explanation must be caught."""
     conn = fm.connect(":memory:")
     _confirm_consignee(conn)
-    _draft_with_memory(conn, GOLDENS[3], "SYNC9PO1")
+    _apply(conn, GOLDENS[3], "SYNC9PO1")
 
     exp = fm.explain(conn, customer_acct=CUSTOMER, role="delivery", order_ref="SYNC9PO1")
     assert exp is not None, "the consignee was filled from memory, but there's no explanation"
@@ -313,7 +306,70 @@ def test_partial_name():
         "A's saved name for the site leaked to B"
 
 
-TESTS = [test_staleness, test_cost_saving, test_truthfulness, test_leakage, test_partial_name]
+BROKER = "coastlinecold.example"                 # the broker's own mail domain in the goldens
+ACCOUNTS = {"seoulpantry.example": CUSTOMER, "harborlanefoods.example": B}
+
+
+def _request(case: dict, acct):
+    from schema import Request
+    return Request(order_text=case["input"]["order_text"], received_date=case["input"]["received_date"],
+                   customer_acct=acct)
+
+
+def _response(case: dict):
+    from schema import Response
+    return Response.model_validate(_expected(case))
+
+
+def test_whose_memory():
+    """Feedback (TC7 review): the customer key comes from the verified envelope, never from the
+    email text. A broker-sent email gets no lookup at all, and customer B quoting A's thread
+    resolves to B or to nobody, never to A."""
+    kw = dict(accounts=ACCOUNTS, internal_domain=BROKER)
+    assert fm.customer_for_sender("ben.park@seoulpantry.example", verified=True, **kw) == CUSTOMER
+    assert fm.customer_for_sender("dan@coastlinecold.example", verified=True, **kw) is None, \
+        "a broker-sent email (ops forward, the broker's own reply) must have no customer"
+    assert fm.customer_for_sender("dan@coastlinecold.example", verified=True, internal_domain=BROKER,
+                                  accounts={**ACCOUNTS, BROKER: "ZZFDE-ACCT-BROKER"}) is None, \
+        "the broker's own staff never count as a customer, even if its domain is in the account map"
+    assert fm.customer_for_sender("ben.park@seoulpantry.example", verified=False, **kw) is None, \
+        "an unverified sender must have no customer, whatever address it shows"
+    assert fm.customer_for_sender("someone@unknown.example", verified=True, **kw) is None
+
+    conn = fm.connect(":memory:")
+    _confirm_consignee(conn)                           # A (CUSTOMER) has 300 E. Lake Dr. on file
+    line4 = GOLDENS[3]
+
+    # 1. The broker sends line 4 on (an ops forward): no customer, so no lookup at all
+    acct = fm.customer_for_sender("dan@coastlinecold.example", verified=True, **kw)
+    before = conn.execute("SELECT COUNT(*) FROM memory_events WHERE event = 'recall'").fetchone()[0]
+    out = fm.use_memory(conn, _request(line4, acct), _response(line4))
+    after = conn.execute("SELECT COUNT(*) FROM memory_events WHERE event = 'recall'").fetchone()[0]
+    assert after == before, f"a broker-sent email made {after - before} memory lookups; it must make none"
+    assert not out.memory_fills and out.memory_note.startswith("Memory not used"), out.memory_note
+    assert out.destination.company is None, "nothing may be filled without a verified customer"
+
+    # 2. Customer B quotes A's whole thread, A's From lines included, in its own email
+    quoted = ("From: Kai Ito <kai@harborlanefoods.example>\nSubject: FW: same as Ben's order\n\n"
+              "Please ship ours the same way as below.\n\n-----Original Message-----\n" + line4["input"]["order_text"])
+    case_b = {"input": {"order_text": quoted, "received_date": line4["input"]["received_date"]}, "output": line4["output"]}
+    acct = fm.customer_for_sender("kai@harborlanefoods.example", verified=True, **kw)
+    assert acct == B, f"B's own verified envelope should give B, got {acct}"
+    out = fm.use_memory(conn, _request(case_b, acct), _response(case_b))
+    assert not out.memory_fills, f"B's order was filled from A's memory: {out.memory_fills}"
+    assert out.destination.company is None, "A's consignee name reached B's order"
+    looked_up = {r[0] for r in conn.execute("SELECT customer_acct FROM memory_events WHERE event = 'recall'")}
+    assert B in looked_up, f"B's email should have looked in B's memory, lookups ran for {looked_up}"
+    assert conn.execute("SELECT COUNT(*) FROM memory_events WHERE event = 'recall' AND customer_acct = ? "
+                        "AND order_ref = 'SYNC9PO1' AND id > ?", (CUSTOMER, after)).fetchone()[0] == 0, \
+        "B's email caused a lookup in A's memory"
+
+    # 3. The same email with A's own verified envelope does fill: the key, not the text, decides
+    out = fm.use_memory(conn, _request(line4, CUSTOMER), _response(line4))
+    assert [f.field for f in out.memory_fills] == ["destination"], f"A's own order should fill: {out.memory_fills}"
+
+
+TESTS = [test_staleness, test_cost_saving, test_truthfulness, test_leakage, test_partial_name, test_whose_memory]
 
 
 def run_all() -> bool:

@@ -46,6 +46,16 @@ class Request(BaseModel):
                     "dates like 'Friday' or 'next week'."
     )
 
+    # Week 7 feedback: whose facility memory may complete this order. Set by the CALLER (the intake
+    # code) from the email's envelope: a sender the mail system verified, mapped to a TMS account by
+    # facility_memory.customer_for_sender(). Never read from order_text, where a From line is just
+    # text anyone can type (TC6 h3). Never shown to the model. Empty = memory is not used.
+    customer_acct: str | None = Field(
+        default=None,
+        description="Verified TMS customer account from the email envelope, set by the intake code. "
+                    "Empty means facility memory is not used for this order."
+    )
+
 
 # ---------------------------------------------------------------------------
 # Building blocks used inside the Response
@@ -115,6 +125,15 @@ class Confirmation(BaseModel):
         description="What we will do, in plain words, e.g. \"We'll run this frozen at -10°F to 0°F. "
                     "Let us know if that's not right.\""
     )
+
+
+class MemoryFill(BaseModel):
+    """A value facility memory filled in (Week 7). Set by code after the model call, never by the
+    model, and shown to the approver marked as coming from memory."""
+
+    field: str = Field(description="'origin' or 'destination'.")
+    filled: dict[str, str] = Field(description="The parts memory filled, e.g. {'street': '...', 'zip': '...'}.")
+    note: str = Field(description="Where it came from, e.g. 'From memory: confirmed by ... on ...'.")
 
 
 class FieldChange(BaseModel):
@@ -311,6 +330,16 @@ class Response(BaseModel):
                     "answers; never write them.",
     )
 
+    # Week 7: set by code in facility_memory.use_memory after the model call; hidden from the model.
+    memory_fills: list[MemoryFill] = Field(
+        default_factory=list,
+        description="Values facility memory filled in, for the approver to check. Set by code.",
+    )
+    memory_note: str | None = Field(
+        default=None,
+        description="For the approver: whether memory was used on this order, and why not. Set by code.",
+    )
+
     # The "no answer" switch. Different from an empty field: an empty field
     # means "we got most of it, ask about this piece". needs_human means
     # "don't enter this at all yet — a person has to look".
@@ -489,8 +518,9 @@ def check_rate_claims(response: Response, order_text: str) -> Response:
     )
 
 
-# Fields the model is never shown. rate_usd is filled when the approver confirms the rate, not by intake.
-MODEL_HIDDEN_FIELDS = ("rate_usd",)
+# Fields the model is never shown. rate_usd is filled when the approver confirms the rate, not by intake;
+# the memory fields are filled by facility_memory.use_memory after the model call.
+MODEL_HIDDEN_FIELDS = ("rate_usd", "memory_fills", "memory_note")   # memory: set by code after the model call
 
 
 def model_schema() -> dict:
@@ -500,6 +530,11 @@ def model_schema() -> dict:
         schema["properties"].pop(name, None)
         if name in schema.get("required", []):
             schema["required"].remove(name)
+    # TC8 review: the model must always say whether a person is needed. Listed as required in the
+    # schema it's shown (and in the grammar a local model is held to), so leaving it out isn't allowed.
+    schema.setdefault("required", [])
+    if "needs_human" not in schema["required"]:
+        schema["required"].append("needs_human")
     return schema
 
 
@@ -528,6 +563,10 @@ def solve(request: Request, context: str = "") -> Response:
         except ValidationError as error:
             last_error = str(error)[:1500]
             continue
+        if "needs_human" not in draft.model_fields_set:
+            # The model never answered "does a person need to look?". No answer goes to a person, never to "no".
+            draft.needs_human = True
+            draft.needs_human_reason = "The draft didn't say whether a person needs to look; please check it."
         return check_rate_claims(draft, request.order_text)
 
     return Response(
