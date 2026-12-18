@@ -1,0 +1,73 @@
+# The course container (01_Product_Engineering/challenge), adapted from
+# 09_Infrastructure/sessions/deploy/k8s.yaml. Production does NOT run on
+# Kubernetes (one VM, cron + one web app); this is the handover a platform team
+# would want if it did. See use_case/deployment.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-intake
+spec:
+  replicas: 2                     # the order endpoint is stateless
+  selector:
+    matchLabels: { app: order-intake }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: { app: order-intake }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001          # the Dockerfile's appuser; pin its UID in the image
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: app
+          image: ghcr.io/bzeichick/order-intake:tc9-939838e   # a tag, never :latest; private GitHub registry (Week 1 answer 3)
+          ports:
+            - containerPort: 7860
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          env:
+            - { name: GRADIO_SERVER_PORT, value: "7860" }
+            - { name: HOME, value: /tmp }          # Gradio writes caches under HOME
+            - { name: GRADIO_TEMP_DIR, value: /tmp }
+          envFrom:
+            - secretRef: { name: order-intake-secrets }   # LLM key and LLM_MODEL
+          resources:
+            requests: { cpu: "250m", memory: "384Mi" }    # measured 12/18: ~300 Mi idle, 315 Mi peak
+            limits:   { cpu: "1000m", memory: "512Mi" }   # ~1.5x the peak
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe:
+            httpGet: { path: /health, port: 7860 }
+            initialDelaySeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 7860 }
+            periodSeconds: 20
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-intake
+spec:
+  selector: { app: order-intake }
+  ports:
+    - port: 80
+      targetPort: 7860
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: order-intake
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: order-intake }
+# Production's mailbox poller would NOT be a Deployment: it must never run twice.
+# It would be a CronJob with concurrencyPolicy: Forbid, and its state would need
+# a persistent volume or a database instead of local files.

@@ -1,0 +1,44 @@
+# The production deploy today is a script run by hand from my Mac
+# (deploy_intake.sh); this is that script as a pipeline. Same gates, same order.
+name: deploy
+
+on:
+  push:
+    tags: ['v*']          # deploy on a tag, not on every commit
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: |
+          uv sync --frozen
+          uv run python -m pytest
+          uv run python check.py                                 # the 22 offline checks; the script refuses to deploy without them
+          uv run python use_case/evals/run.py --min-score 0.8    # evals gate the deploy
+
+      - name: Record what ships
+        run: git rev-parse --short HEAD > VERSION               # logged with every case the app reads
+
+      - name: Deploy (code only, never data or secrets)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          echo "$SSH_KEY" > key && chmod 600 key
+          rsync -az -e "ssh -i key" \
+            --exclude .env --exclude venv/ --exclude data/ --exclude state/ --exclude logs/ \
+            --exclude runs/ --exclude cases/ --exclude gold/ \
+            ./ ubuntu@$HOST:coldlade/coldlade-eval/
+          # The cron jobs pick up new code on their next run; the approval page loads code
+          # once at start, so restart it. sudo -n never waits for a password.
+          ssh -i key ubuntu@$HOST 'sudo -n systemctl restart coldlade-approve && sleep 2 && systemctl is-active --quiet coldlade-approve'
+
+      - name: Smoke test
+        run: curl -fsS --max-time 10 https://${{ secrets.APP_HOST }}/healthz   # answers without sign-in
+
+# Gaps a platform review would raise: the job deploys as the same user that runs
+# every service (open item: a user per service), and the SSH key it needs would be
+# a new secret with access to production.
