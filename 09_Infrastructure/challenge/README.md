@@ -131,3 +131,51 @@ paid for.
 **"Everything is 'it depends'."** Push for a worked example: *"what did the last
 team who deployed something like this actually do?"* People find a concrete
 question much easier to answer.
+
+---
+
+## Submission (TC9)
+
+The app has been in production at the broker since 12/14 (one cloud VM, cron jobs
+plus a small approval page; a person approves every order before it reaches the
+TMS). There is no platform team: I am the builder, the platform owner and the
+person on call, so most answers came from my own records and checks on the server,
+and the rest from the co-owners, the broker's Microsoft 365 admin and the TMS vendor.
+
+| Item | Where |
+| --- | --- |
+| The checklist, all 30 answered (what changed since Week 1, who answered each, dates) | [`use_case/ecosystem.md`](../../use_case/ecosystem.md), Week 9 |
+| The checkpoint map, with elapsed times from my records | same file, "The checkpoint map" |
+| Everyone I spoke to | [`use_case/stakeholders.md`](../../use_case/stakeholders.md), Week 9 rows |
+| Session 17's manifests adapted (course container in Kubernetes; the real VM in Terraform; the deploy script as a pipeline) | [`use_case/deploy/`](../../use_case/deploy/) |
+| Egress probe re-run on the production server (12/18) | `ecosystem.md`, "what the deployment target told me" |
+| The seven answers (memory and latency measured 12/18 with `deploy/load_probe.py`) | [`use_case/deployment.md`](../../use_case/deployment.md) |
+| Rollout answer | [`use_case/decisions.md`](../../use_case/decisions.md), row 9 and "Week 9 — rollout" |
+
+**What the checklist found** (things nobody had asked about until this week):
+
+- **A leftover container** from Week 1 of this course was still running on the
+  production server, holding an LLM key and using about 300 MiB of a 1 GB box.
+  Nothing needed it. Found by checking what actually listens on the server;
+  stopped and Docker disabled the same day, with intake confirmed unaffected.
+- **No retention rule, classification or region rule had ever been stated.** One
+  plain-language email to the co-owner settled all of them in a day: 12 months for
+  emails and model answers, nothing off limits, data stays in the US. The
+  retention period is agreed but not yet enforced (a cleanup job is the follow-up).
+- **Every part of the app runs as one Linux user**, so the approval page, the most
+  exposed code, can read every secret on the box. The web server's user can't
+  (checked). Logged as a product open item: a user per service.
+- **Encryption at rest** is on by default per the cloud provider, but its FAQ never
+  names the system disk where everything lives; confirming it took a forum question.
+
+**The map's lesson:** every slow gate was owned outside the team (Microsoft 365
+admin recovery ~4 weeks; the TMS vendor's production user ~6 weeks, against a
+target date on its own form that moved twice), while the code was never the long
+pole. Gates the earlier slow ones had paid for took the same day.
+
+**Rollout:** shadow, then a gated pilot, then a full switch, not canary. At about
+145 orders a month a 10% canary sees about 15 orders a month: 40 samples take
+nearly 3 months. Per-order approval is what made a small-sample switch safe.
+
+**Not done:** the strongly recommended retrieval authorisation eval and the
+data-flow diagram.
