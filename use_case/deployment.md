@@ -31,7 +31,10 @@ manifests adapted for it, plus the real VM described as Terraform.
    production runs a smaller model, not timed separately). The container on my
    Mac, 12/18: 4.4 to 16.8 s per order (longest for the 16,532-character order),
    21 s for a history question. Latency barely
-   matters here: an order may wait a day, 2 hours if urgent (co-owner, 12/18). Cost about $0.05 per order (Week 8).
+   matters here: an order may wait a day, 2 hours if urgent (co-owner, 12/18). Cost about $0.05 per order in the course app (Week 8); $0.39 in production (12/14–12/18, 19 orders).
+   Load test 12/18 (`deploy/load_test.py`, 32 orders, 0 failed): the container
+   handles one order at a time, 12–13 a minute. Median wait 4.8 s alone, 36.9 s
+   with eight at once. The cap is Gradio's default of one request per endpoint.
 7. **What does it call, and on which hosts?** The hosted LLM API; Microsoft Graph
    and Microsoft sign-in; the TMS vendor's XML web services (which accept only
    this server's static address); an address-validation API; a mail provider

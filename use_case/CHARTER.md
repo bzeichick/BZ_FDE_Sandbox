@@ -29,7 +29,7 @@ Orders arrive by email (free text in the body, often with PDF attachments such a
 **What does that cost — time, money, risk, or relationships?**
 
 - Volume: about 145 orders a month (August month-end report).
-- Time: minutes per order — to be measured (timing 3 real entries).
+- Time: an estimated 5–15 minutes per order, depending on who enters it and how messy the order is (not timed).
 - Who pays it: two of the four people entering orders are the co-founders, so order entry takes owner time away from sales and customers.
 - Errors already visible in TMS data: placeholder appointment times, a ZIP code in a state field, duplicate records for the same facility, $0 customer charges.
 - Risk: in cold-chain freight a wrong temperature or missed pickup can mean a rejected or spoiled load and a claim. For example, sometimes a client might not specify temp, and if refrigerated is assumed instead of actually needing to be frozen, this would mean the shipment would be rejected on delivery
@@ -85,6 +85,6 @@ would notice.
 | --- | --- | --- |
 | 3 | Second contract: `HistoryQuestion` → `HistoryAnswer` (question, as_of → answer, sources, declined, searched, as_of, partial), next to the unchanged order contract | Reshaping `Request`/`Response` to carry questions; answering history questions through `solve()` | The order desk's real questions (TC3 labels) are lookups into its own history (did we book this PO, where does this customer usually pick up), not order reading. In ColdLade these are the Link and Enrich steps, which the order pipeline will call as a tool in Week 5 |
 | 3 | Retrieval approach: direct corpus interaction over wiki pages generated from TMS shipments (customer and pickup-facility pages with counts, shares and shipment IDs), plus list / grep / read / read_thread over shipments, emails and attachments; every answer cites TMS shipment IDs or emails | Rejected BM25 search alone, hybrid (BM25 + embeddings), and the wiki plus hybrid search: all measured on 10 labelled questions, and only the wiki answered pattern, set and thread questions correctly (10/10 in the final run), at ~2.4× hybrid's tokens. Full row in decisions.md |
-| 5 | Agent architecture | <!-- TC5 --> |
+| 5 | Agent architecture: a pipeline. Code checks the TMS for an existing load before and after one model call | Rejected letting the model look loads up itself (UTCP): I built and measured it, and it caught no more on the 21 test orders. Full rows in decisions.md |
 | 7 | Exception to "fields come only from the order text": a pickup or delivery site the order names may be completed from facility memory | Only a site a broker staff member confirmed fills a field, only for the customer who uses it, and the customer is sent a confirmation of the value used. It saves asking the customer for an address or consignee name we already know. Rejected: the model or the TMS writing facts straight into memory, and filling a site the order doesn't name. Full row in decisions.md |
-| 8 | Model | <!-- TC8 --> |
+| 8 | Model: stay on a hosted Claude model. Production runs Sonnet 5.5 | Rejected open models (they missed more orders that need a person) and Opus 5.5 in production (about twice the cost, for one fewer miss on 24 test orders). Rows 8 and 8b in decisions.md |
